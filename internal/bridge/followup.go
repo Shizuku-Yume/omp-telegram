@@ -83,6 +83,10 @@ func (w *worker) followupPromptText(user int64, token, notice string) string {
 }
 
 func (w *worker) finishFollowupPrompt(messageID, user int64, token string, inline bool, notice string) {
+	if w.personal() {
+		w.deleteAskInput(messageID, user)
+		return
+	}
 	if inline {
 		text := ""
 		if notice != "" {

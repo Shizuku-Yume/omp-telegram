@@ -492,6 +492,40 @@ func formIntegerAttribute(node *xhtml.Node, key string) int {
 	return value
 }
 
+// Both transports resolve choices against the native order and values. A nil
+// value omits an optional single choice; an empty multi-choice is still a list.
+func askFormAnswer(field askFormField, selected map[int]bool, text string) (any, string) {
+	q := field.question
+	if len(q.Options) == 0 {
+		if reason := askFormValidateText(field, text); reason != "" {
+			return nil, reason
+		}
+		return askFormTextValue(field, text), ""
+	}
+	values := make([]string, 0, len(selected)+1)
+	for i, option := range q.Options {
+		if selected[i] {
+			values = append(values, option.Value)
+		}
+	}
+	if other := strings.TrimSpace(text); other != "" {
+		if !field.other {
+			return nil, "choice"
+		}
+		values = append(values, other)
+	}
+	if field.required && len(values) == 0 {
+		return nil, "required"
+	}
+	if q.Multi && field.optionCount > 1 {
+		return values, ""
+	}
+	if len(values) != 0 {
+		return values[0], ""
+	}
+	return nil, ""
+}
+
 func askFormValidateText(field askFormField, value string) string {
 	var empty bool
 	if field.inputType == "email" {

@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	"omp-telegram/internal/i18n"
@@ -51,7 +52,8 @@ func (w *worker) handlePersonal(in incoming, cmd string) bool {
 		}
 		ctx, cancel := context.WithTimeout(w.ctx, 6*time.Second)
 		defer cancel()
-		if err := b.tg.SendPanel(ctx, w.key.chat, w.key.thread, b.cfg.PanelURL, b.local("You can also open this from the chat menu.", "也可以直接点左下角的面板。"), b.local("Open panel", "打开面板")); err != nil {
+		url := b.cfg.PanelURL + "?thread=" + strconv.FormatInt(w.key.thread, 10)
+		if err := b.tg.SendPanel(ctx, w.key.chat, w.key.thread, url, b.local("You can also open this from the chat menu.", "也可以直接点左下角的面板。"), b.local("Open panel", "打开面板")); err != nil {
 			w.say(b.local("Panel unavailable.", "面板暂不可用。"))
 		}
 	case "/activity", "/reminders":

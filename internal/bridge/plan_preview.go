@@ -139,13 +139,21 @@ func (w *worker) closePlanControls(a *askRequest, receipt string) {
 		return
 	}
 	a.plan.controls = nil
-	tg, chat := w.b.tg, w.key.chat
+	tg, chat, personal := w.b.tg, w.key.chat, w.personal()
 	w.background.Add(1)
 	go func() {
 		defer w.background.Done()
 		id := <-controls
 		if id <= 0 {
 			return
+		}
+		if personal {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := tg.Delete(ctx, chat, id)
+			cancel()
+			if err == nil {
+				return
+			}
 		}
 		if receipt != "" {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

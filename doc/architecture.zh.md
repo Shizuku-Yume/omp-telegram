@@ -170,6 +170,12 @@ Linux 上通过 [`startProcess`](../internal/omp/process_linux.go) 启动的原�
 
 [面板路由](../internal/bridge/panel.go) 默认选中 thread 0. Actor 在写操作前核对目标绑定的 generation. 仅明确追加的任务文字进入提示队列. 模型和会话操作结果直接返回面板. 活动和提醒通过 actor 之外的适配器处理. 显示偏好保存在跨话题的 `panel-display.json` 中. 实时进度和最终折叠详情可独立开关. 面板模式不展示 verbose 原始参数和结果.
 
+首页读取 actor 快照和实时进度采样, 首次查询状态可能恢复所选运行实例. 被动查询不打断短消息合并. 复杂 Ask 表单使用单次交互令牌, 原有 UI 回复通道和 generation 校验. Widget 查询必须来自本人, 且匹配当前测试消息或已送达的提醒回执. 测试 10 分钟后失效. `reminder-widget.json` 仅供服务用户读取, 投递前须核对 bot 和 owner.
+
+SQLite 轨迹只存展示信息. 每任务最多 240 步, 每话题最多 100 条, 全库最多 1000 条. 不存原始工具参数, 结果或未标为公开的思考. 附件引用随 outbox 记录过期. 重发使用原 Telegram 消息, 不接受文件路径.
+
+可选[个人适配器](../internal/bridge/panel_companion.go) 调用 `activity_command panel ACTION`, stdin 为空或 JSON 对象, stdout 返回至多 128 KiB 的 `data` 或 `error` JSON. 只允许列出的日程, 记忆和近况动作. 读超时 8 秒, 写超时 25 秒, 断线不重放. 成功操作提醒时可返回 `applied: true` 收起原按钮. `widget` 动作用 `verb:occurrence:message_id` 核对回执.
+
 Bridge 直接执行 [`activity_command`](../internal/bridge/activity.go), 传入 `action` 和 `id` 两个参数. 初始动作 `activity` 和 `reminders` 的 ID 为空字符串. 环境仅含 `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin` 和 `PYTHONDONTWRITEBYTECODE=1`. 外部程序负责提醒状态, 过期和去重, 须在 3 秒内成功退出并向 stdout 输出最多 32 KiB 的 JSON, 例如:
 
 ```json

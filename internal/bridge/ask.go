@@ -31,6 +31,7 @@ type askRequest struct {
 	answers            []askAnswer
 	form               *askForm
 	plan               *planApproval
+	panel              bool
 	formData           map[string]any
 	question           int
 	epoch              uint64
@@ -225,6 +226,8 @@ func (w *worker) beginAsk(e rpcEvent) {
 		a.inlineInput = e.Method != "ask" && w.inlineForceReplyUser(a.user)
 	}
 	w.ask = a
+	a.panel = w.b.panelEnabled() && w.personal() && a.user == w.key.chat &&
+		(len(a.questions) > 1 || a.questions[0].Multi || len(a.questions[0].Options) == 0)
 	w.renderAsk(a)
 }
 
@@ -268,6 +271,10 @@ func (w *worker) sendAskResponse(a *askRequest, fields map[string]any) {
 }
 
 func (w *worker) closeAskInput(a *askRequest, messageID int64, inline bool) {
+	if w.personal() {
+		w.deleteAskInput(messageID, a.user)
+		return
+	}
 	if inline {
 		w.queueInlineInputReceipt(messageID, "")
 		return
@@ -290,6 +297,7 @@ func (w *worker) deleteAskInput(messageID, user int64) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if err := w.b.tg.Delete(ctx, w.key.chat, messageID); err != nil {
+			_ = w.b.tg.ClearKeyboard(ctx, w.key.chat, messageID)
 			logTelegramFailure(w.b.telegramLog, slog.LevelWarn, "ask_input_delete_failed", "Ask input deletion failed", err,
 				slog.Int64("chat_id", w.key.chat), slog.Int64("thread_id", w.key.thread), slog.Int64("message_id", messageID))
 		}
@@ -309,6 +317,9 @@ func (w *worker) invalidateAskInteraction(a *askRequest) {
 	delete(w.confirms, a.token)
 	a.token = ""
 	w.closeAskInput(a, a.inputID, a.inlineInput || a.inputInline)
+	if a.messageID == a.inputID && w.personal() {
+		a.messageID = 0
+	}
 	a.inputID, a.inputToken, a.inputInline = 0, "", false
 	if a.cancel != nil {
 		a.cancel()
@@ -355,6 +366,16 @@ func (w *worker) cancelAskInteraction(a *askRequest) {
 		w.closePlanControls(a, "")
 		return
 	}
+	if w.personal() {
+		// An in-flight send/edit owns cleanup until its result returns.
+		sending := a.cancel != nil
+		w.invalidateAskInteraction(a)
+		if !sending {
+			w.deleteAskInput(a.messageID, a.user)
+		}
+		a.messageID = 0
+		return
+	}
 	receipt := ""
 	if (a.method == "ask" || a.form != nil) && a.cancelledText == "" && a.question < len(a.questions) && (a.messageID != 0 || a.cancel != nil) {
 		question := a.displayQuestion()
@@ -384,6 +405,10 @@ func (w *worker) renderAsk(a *askRequest) {
 		return
 	}
 	a.token = rand.Text()
+	if a.panel {
+		w.renderPanelAsk(a)
+		return
+	}
 	question := a.displayQuestion()
 	start, end := 0, 0
 	if !a.input {
@@ -447,7 +472,7 @@ func (w *worker) renderAsk(a *askRequest) {
 					label = "☐ " + label
 				}
 			}
-			appendSelectionButton(keyboard, index-start, telegram.Button{Text: label, CallbackData: a.token + ":" + strconv.Itoa(index)})
+			w.appendAskChoice(keyboard, index-start, question, index, telegram.Button{Text: label, CallbackData: a.token + ":" + strconv.Itoa(index)})
 		}
 		if a.page > 0 {
 			add(w.tr(i18n.Msg.Previous), "previous")
@@ -469,7 +494,12 @@ func (w *worker) renderAsk(a *askRequest) {
 			}
 		}
 	}
-	add(w.tr(i18n.Msg.Cancel), "cancel")
+	if w.personal() && !a.input && a.form == nil && !question.Multi {
+		last := len(keyboard.InlineKeyboard) - 1
+		keyboard.InlineKeyboard[last] = append(keyboard.InlineKeyboard[last], telegram.Button{Text: w.tr(i18n.Msg.Cancel), CallbackData: a.token + ":cancel"})
+	} else {
+		add(w.tr(i18n.Msg.Cancel), "cancel")
+	}
 	inputInline := !a.inlineInput && a.input && w.inlineForceReplyUser(a.user) && (a.method == "ask" || a.form != nil && len(question.Options) > 0)
 	var inputKeyboard *telegram.Keyboard
 	if inputInline {
@@ -512,13 +542,17 @@ func (w *worker) renderAsk(a *askRequest) {
 				literalBlock(detail) + "\n" + askMarkerPrefix + a.inputToken + "]"
 		}
 	}
-	result := askDisplay{request: a, epoch: a.epoch, messageID: a.messageID, token: a.token, inlineInput: a.inlineInput, inputInline: inputInline}
+	w.deliverAsk(a, text, keyboard, prompt, inputKeyboard)
+}
+
+func (w *worker) deliverAsk(a *askRequest, text string, keyboard *telegram.Keyboard, prompt string, inputKeyboard *telegram.Keyboard) {
+	result := askDisplay{request: a, epoch: a.epoch, messageID: a.messageID, token: a.token, inlineInput: !a.panel && a.inlineInput, inputInline: inputKeyboard != nil}
 	interactionCtx, cancel := context.WithCancel(w.ctx)
 	a.cancel = cancel
 	tg, key, results, workerCtx := w.b.tg, w.key, w.operations, w.ctx
 	var previous <-chan struct{}
 	var next chan struct{}
-	if a.input {
+	if a.input && !a.panel {
 		previous, next = w.orderForceReply()
 	}
 	w.background.Add(1)
@@ -561,7 +595,11 @@ func (w *worker) renderAsk(a *askRequest) {
 		case <-workerCtx.Done():
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cleanupCancel()
-			_ = tg.ClearKeyboard(cleanupCtx, key.chat, result.messageID)
+			if w.personal() && result.messageID != result.inputID {
+				w.deleteAskInput(result.messageID, a.user)
+			} else if !w.personal() {
+				_ = tg.ClearKeyboard(cleanupCtx, key.chat, result.messageID)
+			}
 		}
 		if workerCtx.Err() != nil {
 			w.closeAskInput(a, result.inputID, result.inlineInput || result.inputInline)
@@ -608,6 +646,12 @@ func (w *worker) askOperationFinished(result operationResult) bool {
 				return true
 			}
 			w.closeAskInput(a, display.inputID, display.inlineInput || display.inputInline)
+			if w.personal() {
+				if display.messageID != display.inputID {
+					w.deleteAskInput(display.messageID, a.user)
+				}
+				return true
+			}
 			if a.cancelledEpoch != 0 && a.cancelledEpoch == display.epoch {
 				a.cancelledEpoch = 0
 				w.queueAskReceipt(display.messageID, a.cancelledText)
@@ -620,6 +664,11 @@ func (w *worker) askOperationFinished(result operationResult) bool {
 		}
 		a.cancel = nil
 		a.messageID, a.inputID, a.inputInline = display.messageID, display.inputID, display.inputInline
+		if a.panel && result.err != nil && display.messageID == 0 && !telegram.DeliveryUncertain(result.err) {
+			a.panel = false
+			w.renderAsk(a)
+			return true
+		}
 		if result.err != nil || a.plan != nil && !w.planScope(a) {
 			failure := i18n.Msg.AskDisplayFailed
 			if a.plan != nil {
@@ -655,11 +704,25 @@ func (w *worker) askCallback(ctx context.Context, q *telegram.CallbackQuery, tok
 	if a.plan != nil {
 		return w.planCallback(ctx, q, a, action)
 	}
-	_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.Received))
+	if a.panel && action != "cancel" && action != "chat" {
+		_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.ActionExpired))
+		return callbackDone
+	}
+	ack := ""
+	if !w.personal() {
+		ack = w.tr(i18n.Msg.Received)
+	}
+	_ = w.b.tg.AnswerCallback(ctx, q.ID, ack)
+	if a.panel && action == "chat" {
+		w.deleteAskInput(a.messageID, a.user)
+		a.messageID, a.panel = 0, false
+		w.renderAsk(a)
+		return callbackDone
+	}
 	question := a.questions[a.question]
 	switch action {
 	case "cancel":
-		w.askCancelReceipt = a.messageID != 0 && (a.method == "ask" || a.form != nil)
+		w.askCancelReceipt = a.messageID != 0 && (w.personal() || a.method == "ask" || a.form != nil)
 		if a.input && a.inputInline {
 			w.deleteAskInput(a.inputID, a.user)
 			a.inputID = 0
@@ -765,18 +828,8 @@ func (w *worker) advanceAsk(a *askRequest) {
 		return
 	}
 
-	// Freeze this question before the mutable request advances to another message.
-	question := a.displayQuestion()
-	text := ""
-	if !a.inlineInput {
-		text = w.askQuestionText(question, 0, len(question.Options), w.askAnswerFooter(a))
-	}
-	messageID := a.messageID
-	w.invalidateAskInteraction(a)
-	a.messageID = 0
-	if !a.inlineInput {
-		w.queueAskReceipt(messageID, text)
-	}
+	question := a.questions[a.question]
+	w.finishAskField(a)
 	if a.method != "ask" {
 		w.endAsk(false)
 		w.sendAskResponse(a, map[string]any{"value": a.custom})
@@ -801,71 +854,38 @@ func (w *worker) advanceAsk(a *askRequest) {
 	w.sendAskResponse(a, map[string]any{"answers": a.answers})
 }
 
+// Freeze a receipt before advancing, or remove the prompt in a personal chat.
+func (w *worker) finishAskField(a *askRequest) {
+	w.invalidateAskInteraction(a)
+	if w.personal() {
+		w.deleteAskInput(a.messageID, a.user)
+	} else if !a.inlineInput {
+		q := a.displayQuestion()
+		w.queueAskReceipt(a.messageID, w.askQuestionText(q, 0, len(q.Options), w.askAnswerFooter(a)))
+	}
+	a.messageID = 0
+}
+
 func (w *worker) advanceAskForm(a *askRequest) {
 	field := a.form.fields[a.question]
-	question := a.questions[a.question]
-	var value any
-	include := true
-	if field.inputType == "radio" || field.inputType == "checkbox" || field.inputType == "select" {
-		selectedValues := make([]string, 0, len(a.selected)+1)
-		for index, option := range question.Options {
-			if a.selected[index] {
-				selectedValues = append(selectedValues, option.Value)
-			}
-		}
-		other := strings.TrimSpace(a.custom)
-		if other != "" {
-			if !field.other {
-				w.say(w.tr(i18n.Msg.AskFormInvalid))
-				w.renderAsk(a)
-				return
-			}
-			selectedValues = append(selectedValues, other)
-		}
-		if question.Multi && field.optionCount > 1 {
-			value = selectedValues
-			if field.required && len(selectedValues) == 0 {
-				w.say(w.tr(i18n.Msg.AskFormInvalid))
-				w.renderAsk(a)
-				return
-			}
-		} else if len(selectedValues) > 0 {
-			value = selectedValues[0]
-		} else {
-			include = false
-			if field.required {
-				w.say(w.tr(i18n.Msg.AskFormInvalid))
-				w.renderAsk(a)
-				return
-			}
-		}
-	} else {
-		if reason := askFormValidateText(field, a.custom); reason != "" {
-			w.say(w.tr(i18n.Msg.AskFormInvalid))
+	value, reason := askFormAnswer(field, a.selected, a.custom)
+	if reason != "" {
+		w.say(w.tr(i18n.Msg.AskFormInvalid))
+		if len(field.question.Options) == 0 {
 			if a.inlineInput {
 				w.invalidateAskInteraction(a)
 				a.messageID = 0
 			}
 			a.input = true
 			a.custom = ""
-			w.renderAsk(a)
-			return
 		}
-		value = askFormTextValue(field, a.custom)
+		w.renderAsk(a)
+		return
 	}
-	if include {
+	if value != nil {
 		a.formData[field.name] = value
 	}
-	text := ""
-	if !a.inlineInput {
-		text = w.askQuestionText(a.displayQuestion(), 0, len(question.Options), w.askAnswerFooter(a))
-	}
-	messageID := a.messageID
-	w.invalidateAskInteraction(a)
-	a.messageID = 0
-	if !a.inlineInput {
-		w.queueAskReceipt(messageID, text)
-	}
+	w.finishAskField(a)
 	a.question++
 	a.pages = nil
 	if a.question < len(a.questions) {
@@ -953,7 +973,7 @@ func (w *worker) routeAskInput(in *incoming) bool {
 	if !w.mark(in.id, store.InboxSubmitted) {
 		return true
 	}
-	if !a.inlineInput && (a.method == "ask" || a.form != nil && len(a.questions[a.question].Options) > 0) {
+	if !w.personal() && !a.inlineInput && (a.method == "ask" || a.form != nil && len(a.questions[a.question].Options) > 0) {
 		if a.inputInline {
 			w.queueInlineInputReceipt(a.inputID, w.tr(i18n.Msg.AskCustom)+"\n"+askMarkerPrefix+a.inputToken+"]")
 			w.forgetForceReply(a.inputID, a.user)

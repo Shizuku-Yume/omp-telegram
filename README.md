@@ -195,13 +195,20 @@ allowed_chats = [123456789]
 - With `panel_url`, tap the chat menu to open the panel instead of a command list. Choose the target topic first: Telegram does not identify the current topic on launch. Change model, thinking level or display, inspect status, switch sessions and manage tasks, reminders and activity without posting menu messages. Display settings apply across topics and survive restarts. Manual commands still work; `/panel` supplies a fallback button.
 - `summary` and `verbose` show drafts automatically. No manual progress switch is needed. `typing-only` keeps just the typing indicator; `off` disables both. See [Progress UI](#progress-ui).
 
+The panel opens at the client's initial height and refreshes the visible dashboard automatically. Tap context usage for status. The model picker groups models by family, keeps favorites and recent choices, and reports observed failures, not provider health checks. A one-off task uses a separate process in the same workspace, with no chat history. It needs a free worker slot, stops on interactive requests, and cannot undo file changes. The main model is unchanged.
+
+- Sessions: search, favorite or rename entries in the panel. Start blank or enable `omp.migration_extension = true` to carry a model-generated handoff into a new session. The original session remains available. The context page also offers compaction and handoff without switching sessions.
+- Tasks: edit or reorder eligible pending text, cancel individual items and inspect the timeline. Display settings control public summaries and checklist visibility. Results lists delivered files, photos and videos within outbox retention. Only confirmed tool attachments with a recorded Telegram message can be resent.
+- Complex questions can open a form from the original message. In-chat controls remain available. A signed launch expires after 30 minutes; reopen the panel from the menu if needed.
+- Calendar, recent activity and memory correction need an extended `activity_command` adapter. [Telegram restricts production widgets](https://github.com/tdlib/telegram-bot-api/issues/947). If available, confirm the test card on your device in Display to enable them. This affects all clients; ordinary reminders remain the default.
+
 These optional `[telegram]` keys default to empty and require personal chat. Use trusted executables with absolute paths.
 
 | Key | Setup and use |
 | --- | --- |
 | `sticker_dir` | Existing absolute directory of static `.webp` stickers the agent can list and send by name. |
 | `speech_command` | Send a standalone voice note (up to 120 seconds and 8 MB). The supplied helper transcribes it on your server. The bridge passes the transcript to OMP for the model. The agent can speak up to 500 characters per voice note. |
-| `panel_url` | Serve [index.html](contrib/panel/index.html) at a trusted HTTPS URL such as `https://example.org/shortcuts/`, without credentials, query or fragment. Reverse proxy the adjacent `/shortcuts/api` to `http://127.0.0.1:18936/api` on the bridge host. Preserve `Origin` and `Authorization`, never log authorization headers, and disable caching. Open from Telegram, not a browser. Reopen after 30 minutes to renew access. |
+| `panel_url` | Serve the entire [panel directory](contrib/panel/) at a trusted HTTPS URL such as `https://example.org/shortcuts/`, without credentials, query or fragment. Reverse proxy the adjacent `/shortcuts/api` to `http://127.0.0.1:18936/api` on the bridge host. Preserve `Origin` and `Authorization`, never log authorization headers, and disable caching. Open from Telegram, not a browser. Reopen after 30 minutes to renew access. |
 | `activity_command` | Supply your own executable for `/activity` and `/reminders`. It receives `action` and `id` as arguments and must return JSON with `text` and optional `rows` within 3 seconds. See the [adapter contract](doc/architecture.md#personal-chat). |
 
 The supplied Chinese Xiao Ya voice uses **non-commercial-only training data**. On Ubuntu ARM64 with `python3.12-venv` and `ffmpeg` installed, run `contrib/speech/install /absolute/path/to/new-directory` as the service user. Choose a new writable path without commas. Set `speech_command` to the executable path printed by the installer and restart the bridge.

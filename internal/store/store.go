@@ -517,6 +517,15 @@ UPDATE inbox SET task_submission=1 WHERE state='submitted';`)
 			return e
 		}
 	}
+	if e = ensureArtifactSchema(tx); e != nil {
+		return e
+	}
+	if e = ensurePanelSessionSchema(tx); e != nil {
+		return e
+	}
+	if _, e = tx.Exec(timelineSchema); e != nil {
+		return e
+	}
 	if e = backfillProgressChats(tx); e != nil {
 		return e
 	}

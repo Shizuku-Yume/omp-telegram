@@ -26,6 +26,7 @@ type personalTrace struct {
 	retries, compactions int
 	publicSummary        string
 	usage                traceUsage
+	log                  *timelineLog
 }
 
 type traceCall struct {
@@ -99,6 +100,9 @@ func (b *Bridge) traceIntent(name string, raw []byte) string {
 
 func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 	t := &w.progress.Trace
+	if t.log == nil && w.usesPanelDisplay() {
+		t.log = &timelineLog{}
+	}
 	switch e.Type {
 	case "message_update":
 		if !w.displaySettings().Thinking {
@@ -106,20 +110,31 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 		}
 		if summary := w.progress.Thinking.summary; summary != "" {
 			t.publicSummary = summary
-		} else if e.AssistantMessageEvent.ContentIndex != nil && len(e.Message) == 0 && strings.HasPrefix(e.AssistantMessageEvent.Type, "thinking_") {
-			var frame struct {
-				AssistantMessageEvent struct{ Partial json.RawMessage }
-			}
-			if json.Unmarshal(raw, &frame) == nil {
-				if summary := visibleThinkingSummary(frame.AssistantMessageEvent.Partial, e.AssistantMessageEvent.ContentIndex, w.thinkingPreviewLimit()); summary != "" {
-					t.publicSummary = summary
+		} else if e.AssistantMessageEvent.ContentIndex != nil && strings.HasPrefix(e.AssistantMessageEvent.Type, "thinking_") {
+			snapshot := e.Message
+			if len(snapshot) == 0 {
+				var frame struct {
+					AssistantMessageEvent struct{ Partial json.RawMessage }
 				}
+				if json.Unmarshal(raw, &frame) != nil {
+					return
+				}
+				snapshot = frame.AssistantMessageEvent.Partial
+			} else if w.showThinkingPreview() {
+				// The preview already checked this snapshot for public markers.
+				return
+			}
+			if summary := visibleThinkingSummary(snapshot, e.AssistantMessageEvent.ContentIndex, w.thinkingPreviewLimit()); summary != "" {
+				t.publicSummary = summary
 			}
 		}
 	case "auto_compaction_start":
 		t.compactions++
 	case "auto_retry_start":
 		t.retries++
+		if t.log != nil {
+			t.log.add(timelineEvent{Kind: "retry"})
+		}
 	case "agent_start":
 		t.running = nil
 	case "tool_execution_start", "host_tool_call":
@@ -133,6 +148,9 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 				t.running[i].name, t.running[i].intent = name, intent
 				return
 			}
+		}
+		if t.log != nil && name == "task" && e.Type == "tool_execution_start" {
+			t.log.rememberParent(e.ToolCallID)
 		}
 		if len(t.running) < traceLimit && e.Type == "tool_execution_start" {
 			t.running = append(t.running, traceCall{id: e.ToolCallID, name: name, intent: intent, started: time.Now()})
@@ -166,6 +184,13 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 			call = traceCall{id: tool.ID, name: menuText(tool.Name, 32), started: tool.StartedAt}
 		}
 		call.duration, call.failed = time.Since(call.started), e.IsError
+		if t.log != nil {
+			status := "completed"
+			if call.failed {
+				status = "failed"
+			}
+			t.log.add(timelineTool(call.name, status, call.duration))
+		}
 		t.finished++
 		if call.failed {
 			t.failed++
@@ -196,6 +221,9 @@ func (w *worker) traceAssistant(m message) {
 		block := &blocks[i]
 		if block.Type == "thinking" && (block.Summary || block.Titles) && strings.TrimSpace(block.Thinking) != "" {
 			t.publicSummary = strings.Clone(telegram.TailForTelegram(block.Thinking, min(500, w.thinkingPreviewLimit())))
+			if w.usesPanelDisplay() {
+				w.timelineLog().summary(t.publicSummary)
+			}
 			return
 		}
 	}

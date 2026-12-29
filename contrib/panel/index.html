@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>控制面板</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<title>快捷面板</title>
+<script async src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root {
   color-scheme: light dark;
@@ -83,6 +83,40 @@ dialog { border: 0; width: min(340px,90%); padding: 20px; color: var(--ink) }
 dialog::backdrop { background: #0006 }
 dialog p { margin: 8px 0 20px; font-size: 15px; max-height: 40vh; overflow: auto; white-space: pre-wrap }
 dialog .actions { padding: 0 }
+#content { min-inline-size:0 }
+.quick,.dashboard { display:grid; gap:9px; grid-template-columns:repeat(2,minmax(0,1fr)); margin-top:10px }
+.quick button,.dashboard { background:var(--card); border-radius:17px }
+.quick button { padding:11px 13px; text-align:left; min-height:70px; display:grid; gap:4px }
+.quick small,.quick strong,.task-line { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.quick strong { font-size:15px; font-weight:600 }
+.quick small { display:flex; gap:6px; align-items:center; font-size:13px; margin:0 }
+.quick svg { color:var(--accent); height:16px; width:16px }
+.dashboard { grid-template-columns:repeat(4,minmax(0,1fr)); padding:9px 2px; gap:3px 0 }
+.dashboard button { display:flex; flex-direction:column; gap:5px; align-items:center; font-size:13px; padding:8px 0; position:relative }
+.dashboard .badge { width:35px; height:35px; border-radius:12px }
+.dashboard .indicator { position:absolute; left:calc(50% + 9px); top:3px; color:var(--on-fill); background:var(--fill); min-width:18px; padding:0 4px; border-radius:10px; font-size:12px }
+.dashboard small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; padding-inline:3px; margin:0; font-size:11px }
+.overview { padding:0 14px 10px }
+.overview .topic { padding:3px 0; min-height:47px; font-size:16px }
+.overview .copy { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.overview .row { min-height:44px; padding:6px 0; font-size:13px; border:0; gap:7px }
+.overview .state { margin-left:auto; display:flex; gap:6px; align-items:center; font-size:12px }
+.overview .state::before { content:''; width:6px; height:6px; border-radius:50%; background:currentColor }
+.meter { display:block; background:var(--line); border-radius:4px; height:4px; overflow:hidden }
+.meter span { display:block; height:100%; background:var(--fill); border-radius:4px; transition:width .2s }
+.task-line { min-width:0; flex:1; font-size:14px }
+#network { font-size:13px; color:var(--muted); padding:0 2px }
+#network:empty { display:none }
+#attention { margin-top:10px }
+#attention .row { background:var(--tint); border-radius:14px; color:var(--accent); font-size:15px; min-height:48px; padding:10px 13px }
+#attention:empty { display:none }
+#attention .row + .row { margin-top:6px }
+#attention .value { font-size:12px }
+[data-page=home] .bar {min-height:42px}
+[data-page=home] header {padding-block:var(--top) 5px}
+[data-page=home] h1 {font-size:19px}
+@media(max-width:350px) { main {padding-inline:10px} .dashboard button {font-size:12px} .quick strong {font-size:14px} }
+@media(prefers-reduced-motion:reduce) { * {transition:none!important; animation:none!important} }
 [hidden] { display: none !important }
 </style>
 </head>
@@ -91,7 +125,8 @@ dialog .actions { padding: 0 }
   <header>
     <div class="bar">
       <button class="icon" id="back" aria-label="返回" hidden></button>
-      <h1>控制面板</h1>
+      <h1>快捷面板</h1>
+      <span id="network" role="status"></span>
       <button class="icon" id="refresh" aria-label="刷新"></button>
     </div>
     <div id="scope" hidden></div>
@@ -106,11 +141,30 @@ dialog .actions { padding: 0 }
 </dialog>
 <script>
 'use strict';
-const app = window.Telegram?.WebApp;
+// Telegram may be reachable through an in-app proxy while the SDK host is not.
+// Only the server decides whether the signed launch is valid.
+const launch = new URLSearchParams(location.search);
+const fragment = new URLSearchParams(location.hash.slice(1));
+let app = window.Telegram?.WebApp || {initData:fragment.get('tgWebAppData')};
+window.panelPages = Object.create(null);
+const assets = {sessions:'sessions', context:'sessions', queue:'sessions', models:'models', thinking:'models', status:'models', reminders:'calendar', activity:'calendar', memory:'memory', timeline:'timeline', artifacts:'artifacts', ask:'ask', widget:'widget'};
+const loaded = new Map();
+function ensurePage(name) {
+  const file = assets[name];
+  if (!file || panelPages[name]) return Promise.resolve();
+  if (!loaded.has(file)) loaded.set(file, new Promise((resolve,reject) => {
+    const script=document.createElement('script');
+    script.src='./'+file+'.js';
+    script.onload=resolve;
+    script.onerror=()=>{loaded.delete(file);reject(new PanelError('页面加载失败，请检查网络后刷新。'))};
+    document.head.append(script);
+  }));
+  return loaded.get(file);
+}
 const $ = selector => document.querySelector(selector);
 const content = $('#content'), notice = $('#notice'), back = $('#back'), refresh = $('#refresh');
 const dialog = $('dialog');
-const titles = {home:'控制面板', sessions:'会话管理', queue:'任务队列', models:'切换模型', thinking:'思考等级', status:'会话状态', display:'显示设置', reminders:'我的提醒', activity:'后台活动'};
+const titles = {home:'快捷面板', sessions:'会话管理', queue:'任务队列', models:'切换模型', thinking:'思考等级', status:'会话状态', display:'显示偏好', reminders:'我的日程', activity:'睦睦的近况', memory:'记忆', artifacts:'成果', timeline:'任务轨迹', context:'上下文', ask:'等待回答', widget:'提醒卡片'};
 const paths = {
   back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7', check: 'M4 12l5 5L20 6',
   refresh: 'M20 10a8 8 0 1 0-1 7 M20 4v6h-6', plus: 'M12 5v14M5 12h14',
@@ -122,7 +176,13 @@ const paths = {
   status: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 11v5M12 7.5v.2',
   display: 'M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
   reminders: 'M4 17c4-4-1-13 8-13s4 9 8 13H4ZM10 20q2 3 4 0M12 2v2',
-  activity: 'M2 12h5l3-9 4 18 3-9h5'
+  activity: 'M2 12h5l3-9 4 18 3-9h5',
+  memory: 'M12 6C9 4 6 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-4-1-7-1-10 1v14',
+  artifacts: 'M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18',
+  timeline:'M5 5v14M10 5h9m-9 7h6m-6 7h9M3 5h4M3 12h4M3 19h4',
+  context:'M12 2a10 10 0 1 0 10 10H12ZM16 2v6h6a9 9 0 0 0-6-6Z',
+  ask:'M9 8a3 3 0 1 1 5 2l-2 2v2m0 3v.2M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+  widget:'M3 4h18v16H3zM3 10h18M10 10v10'
 };
 function el(tag, cls, ...children) {
   const node = document.createElement(tag);
@@ -165,15 +225,17 @@ function topicName() {
 }
 function scope() {
   if (page === 'display') return '适用于所有私聊话题';
-  if (page === 'reminders' || page === 'activity') return '全部话题';
+  if (['reminders','activity','memory','widget'].includes(page)) return '全部话题';
   return topicName();
 }
 function header() {
+  document.body.dataset.page = page;
   $('h1').textContent = titles[page];
   back.hidden = page === 'home';
   $('#scope').hidden = back.hidden;
   $('#scope').textContent = scope();
   if (back.hidden) app.BackButton?.hide(); else app.BackButton?.show();
+  if (!back.hidden && app.isExpanded === false) app.expand?.();
 }
 function inform(message, error = false) {
   notice.className = error ? 'error' : '';
@@ -189,7 +251,7 @@ function denied(message) {
 class PanelError extends Error {}
 async function api(action, value = '', change = false, thread = home?.thread ?? 0) {
   const body = {action, thread, generation:home?.generation ?? 0, value};
-  if (change) body.requestId = crypto.randomUUID();
+  if (change) body.requestId = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,'0')).join('');
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 50000);
   try {
@@ -198,6 +260,7 @@ async function api(action, value = '', change = false, thread = home?.thread ?? 
       headers:{'Authorization':'tma ' + app.initData, 'Content-Type':'application/json'},
       body:JSON.stringify(body)
     });
+    if (response.ok) $('#network').textContent='';
     if (response.status === 401 || response.status === 403) {
       denied(response.status === 401 ? '登录已失效.' : '仅限所有者使用.');
       throw new PanelError('');
@@ -206,6 +269,9 @@ async function api(action, value = '', change = false, thread = home?.thread ?? 
     if (result.error) throw new PanelError(result.error);
     if (!response.ok || !('data' in result)) throw new Error();
     return result.data;
+  } catch (err) {
+    if (!(err instanceof PanelError)) $('#network').textContent='连接中断';
+    throw err;
   } finally { clearTimeout(timer); }
 }
 async function run(work, change = false) {
@@ -216,11 +282,13 @@ async function run(work, change = false) {
   try {
     const message = await work();
     inform(message || '');
+    if (change && app.isVersionAtLeast?.('6.1')) app.HapticFeedback?.notificationOccurred('success');
   } catch (error) {
     if (!refresh.hidden) inform(error instanceof PanelError ? error.message : change ? '未能确认结果. 请刷新核对后再操作.' : '加载失败. 请检查网络并刷新.', true);
   } finally {
     pending = content.disabled = back.disabled = refresh.disabled = false;
     $('main').setAttribute('aria-busy', 'false');
+    scheduleHome();
   }
 }
 function confirmAction(title, detail, label, action, destructive = false) {
@@ -231,26 +299,38 @@ function confirmAction(title, detail, label, action, destructive = false) {
   $('#confirm').onclick = () => { dialog.close(); action(); };
   dialog.showModal();
 }
+let refreshTimer, revision=0, calendar=null, calendarAt=0, statusRead;
+const legacyReminders = async () => renderReminders(await api('reminders',reminderPage));
 async function load(target, thread = home?.thread ?? 0) {
-  const current = await api('home', '', false, thread);
+  clearTimeout(refreshTimer);
+  revision++;
+  if (target !== 'ask' && launch.has('ask')) {
+    launch.delete('ask'); launch.delete('page'); launch.delete('thread');
+    history.replaceState(null,'',location.pathname+location.hash);
+  }
+  if (statusRead && ['models','thinking','status','context'].includes(target)) await statusRead;
+  const [current] = await Promise.all([api('home','',false,thread),ensurePage(target)]);
   if (home?.thread !== current.thread || home?.generation !== current.generation || target !== 'queue') draft = '';
   if (target !== 'reminders') reminderPage = '';
   home = current;
   page = target;
   content.replaceChildren();
   header();
-  window.scrollTo(0, 0);
-  if (page === 'home') return renderHome();
-  if (page === 'display') return renderDisplay();
-  const data = await api(page === 'thinking' ? 'models' : page, reminderPage);
-  switch (page) {
-    case 'models': case 'thinking': renderModels(data); break;
-    case 'status': content.append(card(text(data.status || '暂无状态'))); break;
-    case 'sessions': renderSessions(data || []); break;
-    case 'queue': renderQueue(data); break;
-    case 'reminders': renderReminders(data); break;
-    case 'activity': content.append(card(text(data.text || '暂无后台活动'))); break;
+  window.scrollTo(0,0);
+  if (page==='home') {renderHome(); refreshExtras(true); return}
+  if (page==='display') return renderDisplay();
+  if (page==='reminders' || page==='activity') {
+    calendarAt=0;
+    if (!calendar) {
+      try {calendar=await api('calendar_summary')}
+      catch (e) {
+        if (refresh.hidden || !(e instanceof PanelError)) throw e;
+        if (page==='reminders') return legacyReminders();
+        const old=await api('activity');content.append(card(text(old.text)));return;
+      }
+    }
   }
+  await panelPages[page]();
 }
 const openPage = target => run(() => load(target));
 function link(target, value = '') {
@@ -260,20 +340,92 @@ function link(target, value = '') {
   return row;
 }
 function renderHome() {
-  const select = el('select', '');
-  select.setAttribute('aria-label', '选择话题');
-  for (const t of topics()) select.add(new Option(t.name, t.id, false, t.id === home.thread));
-  select.onchange = () => {
-    const thread = Number(select.value);
-    select.value = home.thread;
-    run(() => load('home', thread));
+  const select=el('select',''); select.setAttribute('aria-label','选择话题');
+  for (const t of topics()) select.add(new Option(t.name,t.id,false,t.id===home.thread));
+  select.onchange=()=>{
+    const thread=Number(select.value); select.value=home.thread;
+    run(()=>load('home',thread));
   };
-  const topic = el('div', 'topic', badge('topic'), copy(topicName()), icon('down'), select);
-  const state = home.busy ? '执行中' : home.running ? '空闲' : '未启动';
-  const session = button('row', () => openPage('sessions'), copy('会话管理', home.session === topicName() ? '' : home.session), el('span', 'state', state), icon('next'));
-  content.append(card(topic, session), heading('会话'), card(link('models'), link('thinking'), link('status')),
-    heading('任务与日程'), card(link('queue', home.queued ? `${home.queued} 项等待` : '无等待'), link('reminders'), link('activity')),
-    heading('偏好'), card(link('display', '全部话题')));
+  const topic=el('div','topic',copy(topicName(), home.session && !/^会话 [a-f0-9]{8}$/i.test(home.session) && home.session!==topicName() ? home.session : ''));
+  if (select.options.length>1) topic.append(icon('down'),select);
+  const state=el('span','state',home.ask?'等待回答':home.migrating?'交接中':home.oneShot?'临时任务':home.busy?'执行中':home.running?'空闲':'未启动');
+  topic.append(state);
+  const snap=home.runtime;
+  const usage=button('row',()=>openPage('status'),copy('上下文'),el('span','',snap?.context || (home.running?'查看状态':'暂无会话')),icon('next'));
+  const overview=card(topic,usage); overview.className='overview';
+  if (Number.isFinite(snap?.percent)) {
+    const bar=el('span','');bar.style.width=Math.min(100,Math.max(0,snap.percent))+'%';
+    overview.append(el('div','meter',bar));
+  }
+  const attention=el('div',''); attention.id='attention';
+  if (home.ask) attention.append(link('ask','现在回答'));
+  if (home.migrating) attention.append(link('context','正在交接'));
+  if (home.oneShot) attention.append(link('models','临时任务'));
+  else if ((home.busy || home.active) && !home.migrating) {
+    const live=home.live || {};
+    const count=live.total ? `${live.done || 0}/${live.total}` : live.elapsed>0 ? `${Math.floor(live.elapsed/60)}:${String(live.elapsed%60).padStart(2,'0')}` : '';
+    const title=[live.phase,home.active].filter(Boolean).join(' · ') || '正在处理';
+    attention.append(button('row',()=>openPage('timeline'),icon('activity'),el('span','task-line',title),el('span','value',count),icon('next')));
+  }
+  const quick=(key,title,value)=>button('',()=>openPage(key),el('small','',icon(key),title),el('strong','',value));
+  const quicks=el('div','quick',quick('models','模型',snap?.model?modelName(snap.model):'选择模型'),quick('thinking','思考等级',snap?.thinking?levelName(snap.thinking):'查看等级'));
+  const grid=el('div','dashboard');
+  function tile(key,title,bubble,detail) {
+    const item=button('',()=>openPage(key),badge(key),title);
+    if (bubble>0) item.append(el('span','indicator',String(bubble)));
+    if (detail) item.append(el('small','',detail));
+    grid.append(item);
+  }
+  tile('sessions','会话'); tile('queue','任务',home.queued); tile('timeline','轨迹'); tile('artifacts','成果');
+  if(home.hasActivity){
+    tile('reminders','日程',calendar?.count); tile('memory','记忆');
+    tile('activity','近况',0,calendar?.activity?.split(' · ')[0].slice(0,5));
+  }
+  tile('display','显示');
+  content.replaceChildren(overview,attention,quicks,grid);
+}
+function onHome(id) {
+  return page==='home' && revision===id && !refresh.hidden && !document.hidden;
+}
+function repaintHome(id) {
+  if (onHome(id) && document.activeElement?.tagName!=='SELECT' && !dialog.open) renderHome();
+}
+let statusAt=0;
+function refreshExtras(force=false) {
+  const id=revision;
+  if (!statusRead && home.statusReady && home.running && !home.ask && !home.migrating && (force || home.connected && Date.now()-statusAt>15000)) {
+    statusAt=Date.now();
+    const generation=home.generation;
+    statusRead=api('status').then(data=>{
+      if (!onHome(id) || home.generation!==generation) return;
+      home.runtime=data; repaintHome(id);
+    }).catch(()=>{}).finally(()=>{statusRead=null});
+  }
+  if (home.hasActivity && Date.now()-calendarAt>30000) {
+    calendarAt=Date.now();
+    api('calendar_summary').then(data=>{calendar=data;repaintHome(id)}).catch(()=>{calendar=null});
+  }
+}
+function scheduleHome() {
+  clearTimeout(refreshTimer);
+  if (!home || !onHome(revision)) return;
+  refreshTimer=setTimeout(refreshHome,home.busy || home.queued || !home.statusReady ? 2500 : 10000);
+}
+async function refreshHome() {
+  const id=revision;
+  if (!onHome(id) || pending) return;
+  try {
+    const current=await api('home');
+    if (!onHome(id) || pending) return;
+    const changed=current.generation!==home.generation || current.busy!==home.busy || current.statusReady && !home.statusReady;
+    if (!changed && !current.runtime) current.runtime=home.runtime;
+    const same=JSON.stringify(home)===JSON.stringify(current);
+    home=current;
+    if(!same) repaintHome(id);
+    refreshExtras(changed);
+  } catch (e) {
+    if (onHome(id)) $('#network').textContent='等待重连';
+  } finally {if(onHome(id))scheduleHome()}
 }
 function renderDisplay() {
   const group = card();
@@ -289,6 +441,7 @@ function renderDisplay() {
     group.append(toggle);
   }
   content.replaceChildren(group);
+  if (home.hasActivity) content.append(card(link('widget','兼容性测试')));
 }
 function choice(label, detail, selected, choose) {
   const row = button('row', choose, copy(label, detail));
@@ -308,89 +461,14 @@ function levelName(level) {
   const labels = {off:'关闭', minimal:'最低', low:'低', medium:'中', high:'高', xhigh:'极高', max:'最高', auto:'自动', persistent:'持续'};
   return Object.hasOwn(labels, level) ? labels[level] : level;
 }
-function renderModels(data) {
-  const thinking = page === 'thinking';
-  const models = data.models || [], levels = data.levels || [];
-  const name = data.model ? modelName(data.model, models.find(m => m.id === data.model)?.label) : '未知模型';
-  const level = data.thinking ? levelName(data.thinking) : '未设置';
-  content.replaceChildren(card(el('div', 'row', badge('models'), copy(name), el('span', 'state', '思考 · ' + level))));
-  function update(value) {
-    run(async () => {
-      const result = await api(thinking ? 'thinking' : 'model', value, true);
-      renderModels({...data, ...result});
-      window.scrollTo(0, 0);
-      return thinking ? '思考等级已更新' : '模型已更新';
-    }, true);
-  }
-  const list = card();
-  if (thinking) {
-    content.append(heading('选择思考等级'));
-    for (const key of levels) list.append(choice(levelName(key), '', key === data.thinking, () => update(key)));
-    if (!levels.length) list.append(text('当前模型不支持调整思考等级.'));
-  } else {
-    content.append(heading('可用模型'));
-    const names = models.map(m => modelName(m.id, m.label));
-    const counts = new Map();
-    for (const title of names) counts.set(title, (counts.get(title) || 0) + 1);
-    models.forEach(({id}, i) => {
-      const row = choice(names[i], counts.get(names[i]) > 1 ? id : '', id === data.model, () => update(id));
-      row.dataset.search = `${names[i]} ${id}`.toLowerCase();
-      list.append(row);
-    });
-    if (!models.length) list.append(text('暂无可用模型'));
-    if (models.length > 8) {
-      const search = el('input', '');
-      search.type = 'search';
-      search.placeholder = '搜索模型或提供商';
-      const empty = note('没有匹配的模型');
-      empty.hidden = true;
-      search.oninput = () => {
-        const key = search.value.trim().toLowerCase();
-        let found = false;
-        for (const item of list.children) {
-          item.hidden = !item.dataset.search.includes(key);
-          if (!item.hidden) found = true;
-        }
-        empty.hidden = found;
-      };
-      content.append(search, empty);
-    }
-  }
-  content.append(list);
-}
 function sessionChange(action, value) {
   run(async () => {
     const result = await api(action, value, true);
     draft = '';
     content.replaceChildren();
-    await load(action === 'new' || action === 'resume' ? 'home' : 'queue');
+    await load(action === 'followup' ? 'queue' : 'home');
     return result.message;
   }, true);
-}
-function renderSessions(sessions) {
-  content.append(button('primary', () => confirmAction('新建会话?', '将切换到空白会话, 保留原有历史.', '新建', () => sessionChange('new')), icon('plus'), '新建会话'));
-  const list = card();
-  for (const s of sessions) {
-    const label = s.name || '未命名会话';
-    list.append(choice(label, s.current ? '当前会话' : '', s.current, () => confirmAction('切换会话?', label, '切换', () => sessionChange('resume', s.id))));
-  }
-  if (!sessions.length) list.append(text('暂无可恢复的会话'));
-  content.append(heading('历史会话'), list);
-}
-function renderQueue(data) {
-  const items = data.items || [];
-  content.append(heading('当前任务'), card(text(data.active || (home.busy ? '任务执行中' : '当前没有运行中的任务'))));
-  if (items.length) content.append(heading(`等待中 · ${items.length}`), card(...items.map((item, i) => text(`${i + 1}. ${item}`))));
-  const input = el('textarea', '');
-  input.placeholder = '输入后续任务';
-  input.value = draft;
-  const add = button('primary', () => sessionChange('followup', draft.trim()), icon('plus'), '加入队列');
-  input.oninput = () => { draft = input.value; add.disabled = !draft.trim(); };
-  input.oninput();
-  content.append(heading('后续任务'), input, add);
-  if (home.busy || data.active || items.length || home.queued) {
-    content.append(button('danger', () => confirmAction('停止并清空队列?', '当前任务将被中断, 等待中的任务也会移除.', '停止并清空', () => sessionChange('stop'), true), '停止并清空队列'));
-  }
 }
 function reminderButtons(row, detail, stripNumber) {
   const buttons = el('div', 'actions');
@@ -461,12 +539,27 @@ refresh.append(icon('refresh'));
 back.onclick = goBack;
 refresh.onclick = () => openPage(page);
 $('#cancel').onclick = () => dialog.close();
-app?.ready();
-app?.expand();
-if (!app?.initData) denied('无法验证身份.');
-else {
+function connectApp() {
+  const sdk=window.Telegram?.WebApp;
+  if (!sdk) return;
+  app=sdk; app.ready();
   app.BackButton?.onClick(goBack);
-  openPage('home');
+  if (home) header();
+}
+if (window.Telegram?.WebApp) connectApp();
+else document.querySelector('script[src]').addEventListener('load',connectApp,{once:true});
+function reconnect() {
+  if (document.hidden || pending || refresh.hidden) return;
+  if (!home) openPage('home'); else if(page==='home') refreshHome();
+}
+document.addEventListener('visibilitychange',reconnect);
+window.addEventListener('online',reconnect);
+window.addEventListener('offline',()=>{$('#network').textContent='网络已断开'});
+if (!app.initData) denied('无法验证身份.');
+else {
+  const thread = Number(launch.get('thread'));
+  const initial = launch.get('page')==='ask' && launch.has('ask') ? 'ask' : 'home';
+  run(()=>load(initial,Number.isSafeInteger(thread) && thread>=0 ? thread:0));
 }
 </script>
 </body>

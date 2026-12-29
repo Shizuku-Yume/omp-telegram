@@ -1075,7 +1075,7 @@ func (w *worker) preparedSend(result sendResult) {
 		return
 	}
 	file := result.file
-	if err := w.b.db.EnqueueAttachment(w.key.chat, w.key.thread, file.Kind, file.Path, file.Name, file.Caption); err != nil {
+	if err := w.b.db.EnqueueArtifact(w.key.chat, w.key.thread, file.Kind, file.Path, file.Name, file.Caption); err != nil {
 		result.logger.Error("attachment persistence failed", "event", "attachment_persist_failed", "error_kind", "persistence")
 		removeMediaSnapshot(file.Path, result.logger)
 		w.sendHostResult(result.client, result.id, "Cannot persist attachment delivery.", true)

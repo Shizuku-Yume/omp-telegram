@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -11,9 +12,14 @@ import (
 )
 
 type panelSessionEntry struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Current bool   `json:"current"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Current    bool   `json:"current"`
+	Alias      string `json:"alias,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Favorite   bool   `json:"favorite"`
+	LastActive int64  `json:"lastActive,omitempty"`
+	Preview    string `json:"preview,omitempty"`
 }
 
 func panelSessionName(id string) string {
@@ -23,7 +29,14 @@ func panelSessionName(id string) string {
 	return "会话 " + id[max(0, len(id)-8):]
 }
 
-func (w *worker) panelSessionLabel() string { return panelSessionName(w.binding.SessionID) }
+func (w *worker) panelSessionLabel() string {
+	if w.binding.SessionID != "" {
+		if alias := w.b.db.PanelSessionAlias(w.ctx, w.binding); alias != "" {
+			return alias
+		}
+	}
+	return panelSessionName(w.binding.SessionID)
+}
 
 func (w *worker) panelSession(p *panelCall) {
 	switch p.Action {
@@ -39,26 +52,37 @@ func (w *worker) panelSession(p *panelCall) {
 				p.fail("无法读取会话记录。")
 				return
 			}
-			p.ok(panelSessionEntries(p.ctx, current, history))
+			labels, err := db.PanelSessionLabels(p.ctx, bot, chat, thread)
+			if err != nil {
+				p.fail("无法读取会话标记。")
+				return
+			}
+			p.ok(panelSessionEntries(p.ctx, current, history, labels))
 		}()
+	case "sessionRename", "sessionFavorite":
+		w.panelSessionUpdate(p)
+	case "context":
+		w.panelContextView(p)
+	case "recoverOld":
+		w.panelRecoverOld(p)
+	case "compact", "handoff", "inherit":
+		w.panelContextChange(p)
 	case "resume", "new":
 		w.panelChangeSession(p)
 	case "followup":
 		w.panelFollowup(p)
 	case "queue":
-		items := make([]string, len(w.queue))
-		for i, q := range w.queue {
-			items[i] = panelQueuePreview(q)
-		}
-		active := ""
-		if w.taskActive() {
-			active = w.panelPreview
-			if active == "" {
-				active = "正在执行任务"
-			}
-		}
-		p.ok(map[string]any{"active": active, "items": items})
+		w.panelQueueView(p)
+	case "queueCancel", "queueMove", "queueEdit":
+		w.panelQueueChange(p)
 	case "stop":
+		if w.panelOnceRunning() {
+			w.panelOnce.view.State = "stopping"
+			w.panelOnce.cancel()
+			w.clearQueue()
+			p.ok(map[string]string{"message": "已请求停止临时任务并清空队列。"})
+			return
+		}
 		w.panelStop = true
 		defer w.finishPanelStop()
 		w.stop()
@@ -95,47 +119,103 @@ func panelQueuePreview(q queued) string {
 	return "任务"
 }
 
-func panelSessionEntries(ctx context.Context, current store.Binding, history []store.Binding) []panelSessionEntry {
+func panelSessionEntries(ctx context.Context, current store.Binding, history []store.Binding, labels map[string]store.PanelSessionLabel) []panelSessionEntry {
 	entries := make([]panelSessionEntry, 0, len(history)+1)
 	seen := make(map[string]bool)
-	if name := panelSessionName(current.SessionID); name != "" {
-		entries = append(entries, panelSessionEntry{current.SessionID, name, true})
-		seen[strings.ToLower(current.SessionID)] = true
+	add := func(b store.Binding, active bool) {
+		key := strings.ToLower(b.SessionID)
+		if seen[key] || !validSessionID(b.SessionID) {
+			return
+		}
+		label := labels[key]
+		e := panelSessionEntry{ID: b.SessionID, Current: active, Alias: label.Alias, Favorite: label.Favorite, LastActive: b.LastUsedAt}
+		if source := panelSavedSession(ctx, b); source != nil {
+			defer source.File.Close()
+			e.LastActive = max(e.LastActive, source.Info.ModTime().Unix())
+			panelReadJournal(ctx, source, &e, nil)
+		} else if !active {
+			return
+		}
+		e.Name = e.Alias
+		if e.Name == "" {
+			e.Name = e.Title
+		}
+		if e.Name == "" {
+			e.Name = panelSessionName(b.SessionID)
+		}
+		seen[key] = true
+		entries = append(entries, e)
 	}
+	add(current, true)
 	for _, b := range history {
 		if ctx.Err() != nil {
 			break
 		}
-		key := strings.ToLower(b.SessionID)
-		if seen[key] {
-			continue
-		}
-		if date, ok := panelSavedSession(ctx, b); ok {
-			entries = append(entries, panelSessionEntry{b.SessionID, date + " · " + panelSessionName(b.SessionID), false})
-			seen[key] = true
-		}
+		add(b, false)
 	}
 	return entries
 }
 
-func panelSavedSession(ctx context.Context, b store.Binding) (string, bool) {
+func panelSavedSession(ctx context.Context, b store.Binding) *omp.SessionSource {
 	if !validSessionID(b.SessionID) {
-		return "", false
+		return nil
 	}
 	cwd, err := exportWorkspace(b.Workspace)
 	if err != nil {
-		return "", false
+		return nil
 	}
 	source, err := omp.OpenSessionSource(ctx, b.Session)
 	if err != nil {
-		return "", false
+		return nil
 	}
-	defer source.File.Close()
 	if omp.VerifySessionHeader(ctx, source.File, b.SessionID, cwd, true) != nil {
-		return "", false
+		source.File.Close()
+		return nil
 	}
-	return source.Info.ModTime().Format("2006-01-02 15:04"), true
+	return source
 }
+
+func panelSessionAvailable(ctx context.Context, b store.Binding) bool {
+	source := panelSavedSession(ctx, b)
+	if source == nil {
+		return false
+	}
+	source.File.Close()
+	return true
+}
+
+func (w *worker) panelSessionUpdate(p *panelCall) {
+	var edit struct {
+		ID       string
+		Alias    *string
+		Favorite *bool
+	}
+	if json.Unmarshal([]byte(p.Value), &edit) != nil || !validSessionID(edit.ID) {
+		p.fail("会话无效，请刷新列表。")
+		return
+	}
+	if p.Action == "sessionRename" {
+		if edit.Alias == nil || edit.Favorite != nil || utf8.RuneCountInString(*edit.Alias) > 60 || strings.IndexFunc(*edit.Alias, panelUnsafeRune) >= 0 {
+			p.fail("名称最多 60 字，不能含换行或控制字符。")
+			return
+		}
+		*edit.Alias = strings.TrimSpace(*edit.Alias)
+	} else if edit.Favorite == nil || edit.Alias != nil {
+		p.fail("收藏设置无效。")
+		return
+	}
+	if _, ok := w.panelSessionTarget(p.ctx, edit.ID); !ok {
+		p.fail("会话已失效，请刷新列表。")
+		return
+	}
+	if err := w.b.db.SetPanelSessionLabel(p.ctx, w.binding, edit.ID, edit.Alias, edit.Favorite); err != nil {
+		p.fail("未能保存，请刷新后重试。")
+		return
+	}
+	p.ok(map[string]string{"message": "已保存。"})
+}
+
+func panelUnsafeRune(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }
 
 func (w *worker) panelResumeMatches(file, id string) bool {
 	p := w.panelCall
@@ -158,7 +238,7 @@ func (w *worker) panelChangeSession(p *panelCall) {
 	target, cwd := w.binding.Workspace, ""
 	message := "已新建会话。"
 	if resume {
-		selected, ok := w.panelResumeTarget(p)
+		selected, ok := w.panelSessionTarget(p.ctx, p.Value)
 		if !ok {
 			p.fail("会话已失效，请刷新列表。")
 			return
@@ -185,37 +265,33 @@ func (w *worker) panelChangeSession(p *panelCall) {
 	p.ok(map[string]string{"message": message})
 }
 
-func (w *worker) panelResumeTarget(p *panelCall) (store.Binding, bool) {
-	if !validSessionID(p.Value) {
+func (w *worker) panelSessionTarget(ctx context.Context, id string) (store.Binding, bool) {
+	if !validSessionID(id) {
 		return store.Binding{}, false
 	}
-	if strings.EqualFold(p.Value, w.binding.SessionID) {
-		if w.binding.Running {
-			return w.binding, true
-		}
-		_, ok := panelSavedSession(p.ctx, w.binding)
-		return w.binding, ok
+	if strings.EqualFold(id, w.binding.SessionID) {
+		return w.binding, w.binding.Running || panelSessionAvailable(ctx, w.binding)
 	}
-	history, err := w.b.db.PanelHistory(p.ctx, w.b.bot.ID, w.key.chat, w.key.thread)
+	history, err := w.b.db.PanelHistory(ctx, w.b.bot.ID, w.key.chat, w.key.thread)
 	if err == nil {
 		for _, b := range history {
-			if strings.EqualFold(p.Value, b.SessionID) {
-				if _, ok := panelSavedSession(p.ctx, b); ok {
-					return b, true
-				}
+			if strings.EqualFold(id, b.SessionID) && panelSessionAvailable(ctx, b) {
+				return b, true
 			}
 		}
 	}
 	return store.Binding{}, false
 }
 
+func panelPlainText(text string) bool {
+	first := strings.TrimLeftFunc(text, func(r rune) bool { return unicode.IsSpace(r) || panelUnsafeRune(r) })
+	return first != "" && !strings.HasPrefix(first, "/") && !strings.HasPrefix(first, "!") && !strings.ContainsRune(text, 0) && utf8.RuneCountInString(text) <= 4096
+}
+
 func (w *worker) panelFollowup(p *panelCall) {
 	text := strings.TrimSpace(p.Value)
-	first := strings.TrimLeftFunc(text, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-	})
-	if first == "" || strings.HasPrefix(first, "/") || strings.ContainsRune(text, 0) || utf8.RuneCountInString(text) > 4096 {
-		p.fail("请输入不超过 4096 字的普通文本，不能使用斜杠命令。")
+	if !panelPlainText(text) {
+		p.fail("请输入不超过 4096 字的普通文本，不能以 / 或 ! 开头。")
 		return
 	}
 	if w.pendingInputFull() {

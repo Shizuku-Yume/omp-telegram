@@ -65,6 +65,8 @@ func (w *worker) handleDraftStop(in incoming) {
 	}
 	w.endDraft()
 	w.progressSuppressed = true
+	w.panelStop = true
+	defer w.finishPanelStop()
 	w.stopActiveTask()
 	w.mark(in.id, store.InboxDone)
 }

@@ -44,7 +44,7 @@ func (w *worker) handlePanel(p *panelCall) {
 		w.panelHome(p)
 		return
 	}
-	if w.migrationLocked() || w.workspaceMove != nil || w.startIntent != nil {
+	if p.Action != "context" && (w.migrationLocked() && p.Action != "recoverOld" || w.workspaceMove != nil || w.startIntent != nil) {
 		p.fail("当前会话正在迁移或等待恢复。")
 		return
 	}
@@ -53,10 +53,18 @@ func (w *worker) handlePanel(p *panelCall) {
 	w.panelCall = p
 	defer func() { w.panelCall = nil }()
 	switch p.Action {
-	case "model", "models", "thinking", "status":
+	case "model", "models", "thinking", "status", "model_favorite", "model_once", "model_cancel", "model_result":
 		w.panelModels(p)
-	case "sessions", "resume", "new", "stop", "queue", "followup":
+	case "sessions", "resume", "new", "stop", "queue", "followup", "context", "compact", "handoff", "inherit", "recoverOld", "sessionRename", "sessionFavorite", "queueEdit", "queueCancel", "queueMove":
 		w.panelSession(p)
+	case "ask", "askSubmit", "askCancel":
+		w.panelAsk(p)
+	case "timeline":
+		w.panelTimeline(p)
+	case "artifacts", "artifactResend":
+		w.panelArtifacts(p)
+	case "widget":
+		w.panelWidget(p)
 	default:
 		p.fail("不支持此操作。")
 	}
@@ -66,6 +74,7 @@ func (w *worker) panelHome(p *panelCall) {
 	type topic struct {
 		ID   int64  `json:"id"`
 		Name string `json:"name"`
+		URL  string `json:"url,omitempty"`
 	}
 	topics := []topic{{Name: "主会话"}}
 	names, err := w.b.db.PanelTopics(p.ctx, w.b.bot.ID, w.key.chat)
@@ -78,11 +87,19 @@ func (w *worker) panelHome(p *panelCall) {
 		if name == "" {
 			name = fmt.Sprintf("话题 %d", t.Thread)
 		}
-		topics = append(topics, topic{ID: t.Thread, Name: name})
+		entry := topic{ID: t.Thread, Name: name}
+		if w.b.bot.Username != "" {
+			entry.URL = fmt.Sprintf("https://t.me/%s/%d", w.b.bot.Username, t.Thread)
+		}
+		topics = append(topics, entry)
 	}
+	once := w.panelOnceRunning()
 	p.ok(map[string]any{
 		"thread": w.key.thread, "generation": w.binding.Generation, "topics": topics, "session": w.panelSessionLabel(),
-		"busy": w.taskActive() || w.taskOrSessionBusy(), "running": w.binding.Running, "queued": len(w.queue), "display": w.b.panelDisplay(),
+		"busy": w.taskActive() || w.taskOrSessionBusy() || once || w.migrationLocked(), "running": w.binding.Running, "queued": len(w.queue), "display": w.b.panelDisplay(),
+		"active": w.panelPreview, "live": w.panelLive(), "ask": w.panelAskPending(), "runtime": w.panelHomeStatus(), "migrating": w.migrationLocked(), "oneShot": once,
+		"hasActivity": w.b.cfg.ActivityCommand != "", "connected": w.runtime == runtimeConnected,
+		"statusReady": !w.controlInProgress() && w.panelModel == nil && !w.sessionOperationActive() && w.workspaceMove == nil && w.startIntent == nil,
 	})
 }
 

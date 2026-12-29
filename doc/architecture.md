@@ -170,6 +170,12 @@ With `panel_url`, the [owner menu](../internal/telegram/panel.go) replaces comma
 
 The [panel router](../internal/bridge/panel.go) defaults to thread zero. The actor checks the selected binding generation before a mutation. Only explicit follow-up text enters the prompt queue. Session and model results return to the requesting panel, not to Telegram. Activity reads and reminder decisions use the adapter outside the actor; display preferences persist in `panel-display.json` across topics. Live progress and final details can be toggled independently. Panel mode never enables raw verbose output.
 
+The dashboard reads actor snapshots, including live progress samples. An initial status request may restore the selected runtime. Passive requests never flush a burst. Complex Ask forms use a per-interaction token, the existing UI response lane and a generation fence. A typed widget query must come from the owner and match the active test message or a delivered reminder occurrence. The test expires in 10 minutes. Keep `reminder-widget.json` private and check its bot and owner before enabling delivery.
+
+Timeline entries are bounded display projections in SQLite. Keep at most 240 steps per task, 100 entries per topic and 1000 globally. Never store raw tool payloads or unmarked thinking. Attachment references expire with their outbox rows. Resends use the original Telegram message, not any supplied path.
+
+The optional [companion adapter](../internal/bridge/panel_companion.go) runs `activity_command panel ACTION` with a JSON object or empty stdin and expects a JSON `data` or `error` envelope of at most 128 KiB. Only the listed calendar, memory and recent activity actions are routed there. Reads have 8 seconds; writes have 25 seconds and are not retried on disconnect. Successful reminder decisions can set `applied: true` to retire the original controls. The `widget` action checks a receipt using `verb:occurrence:message_id`.
+
 [`activity_command`](../internal/bridge/activity.go) runs directly with two arguments, `action` and `id`. Initial actions `activity` and `reminders` use an empty ID. Only `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin` and `PYTHONDONTWRITEBYTECODE=1` are passed. The program owns reminder state, expiry and deduplication. It must exit successfully within 3 seconds and emit at most 32 KiB of JSON on stdout, for example:
 
 ```json

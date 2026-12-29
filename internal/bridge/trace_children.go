@@ -55,7 +55,7 @@ func (t *personalTrace) childEvent(kind string, raw []byte) {
 func (t *personalTrace) taskSnapshot(parent string, raw []byte) {
 	type result struct {
 		Details struct {
-			Progress, Results [traceLimit]childSnapshot
+			Progress, Results [64]*childSnapshot
 		}
 	}
 	var frame struct{ PartialResult, Result *result }
@@ -67,9 +67,14 @@ func (t *personalTrace) taskSnapshot(parent string, raw []byte) {
 			continue
 		}
 		for _, child := range r.Details.Progress {
-			t.updateChild(parent, child)
+			if child != nil {
+				t.updateChild(parent, *child)
+			}
 		}
 		for _, child := range r.Details.Results {
+			if child == nil {
+				continue
+			}
 			if child.Aborted {
 				child.Status = "aborted"
 			} else if child.ExitCode != nil {
@@ -78,7 +83,7 @@ func (t *personalTrace) taskSnapshot(parent string, raw []byte) {
 					child.Status = "failed"
 				}
 			}
-			t.updateChild(parent, child)
+			t.updateChild(parent, *child)
 		}
 	}
 }
@@ -93,6 +98,9 @@ func (t *personalTrace) updateChild(parent string, s childSnapshot) {
 	case "pending", "running", "completed", "failed", "aborted":
 	default:
 		return
+	}
+	if t.log != nil && t.log.hasParent(parent) {
+		t.log.child("child", parent, s.ID, s.Status, s.DurationMS)
 	}
 	var child *traceChild
 	for i := range t.children {
@@ -131,7 +139,9 @@ func (t *personalTrace) updateChild(parent string, s childSnapshot) {
 func (t *personalTrace) delegationSnapshot(raw []byte) {
 	var event struct {
 		Result struct {
-			Details struct{ Delegations []struct{ ID, Status string } }
+			Details struct {
+				Delegations *[64]struct{ ID, Status string }
+			}
 		}
 	}
 	if json.Unmarshal(raw, &event) != nil || event.Result.Details.Delegations == nil {
@@ -139,11 +149,13 @@ func (t *personalTrace) delegationSnapshot(raw []byte) {
 	}
 	t.delegations = t.delegations[:0]
 	for _, d := range event.Result.Details.Delegations {
-		if len(t.delegations) == traceLimit {
-			break
-		}
 		if d.ID != "" && (d.Status == "waiting" || d.Status == "review" || d.Status == "closed") {
-			t.delegations = append(t.delegations, traceChild{id: menuText(d.ID, 32), status: d.Status})
+			if t.log != nil {
+				t.log.child("dot", "", d.ID, d.Status, 0)
+			}
+			if len(t.delegations) < traceLimit {
+				t.delegations = append(t.delegations, traceChild{id: menuText(d.ID, 32), status: d.Status})
+			}
 		}
 	}
 }

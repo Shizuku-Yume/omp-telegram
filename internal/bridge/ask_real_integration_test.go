@@ -26,7 +26,7 @@ import (
 // the Telegram answer as another user message or a steering instruction.
 func TestRealOMPAskCompatibility(t *testing.T) {
 	binary := realOMPBinary(t)
-	for _, scenario := range []string{"fields", "guidance", "stop", "plan-idle", "text-tools"} {
+	for _, scenario := range []string{"fields", "panel", "guidance", "stop", "plan-idle", "text-tools"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, err := filepath.Abs(t.TempDir())
 			requireStoreOK(t, err)
@@ -95,7 +95,24 @@ func TestRealOMPAskCompatibility(t *testing.T) {
 				requireStoreOK(t, db.Close())
 			})
 			until := func(ready func() bool) { realOMPUntil(t, w, harness, ready) }
-			nativeInput(t, w, 1, "/new "+filepath.Join(root, "workspace"), false)
+			input := func(id int64, text string) {
+				if scenario != "panel" {
+					nativeInput(t, w, id, text, false)
+					return
+				}
+				u := update(id, w.key.thread, text)
+				u.Message.Chat = telegram.Chat{ID: w.key.chat, Type: "private"}
+				raw, err := json.Marshal(u)
+				requireStoreOK(t, err)
+				requireStoreOK(t, w.b.db.Accept(id, raw))
+				w.handle(incoming{id: id, msg: u.Message})
+				w.dispatch()
+			}
+			if scenario == "panel" {
+				w.key.chat = 7
+				enableAskPanel(w)
+			}
+			input(1, "/new "+filepath.Join(root, "workspace"))
 			until(func() bool { return w.nativeCatalog.cancel == nil })
 			if w.client == nil {
 				t.Fatal("native Ask runtime failed to start")
@@ -154,7 +171,7 @@ func TestRealOMPAskCompatibility(t *testing.T) {
 				}
 				return
 			}
-			nativeInput(t, w, 100, "native ask smoke", false)
+			input(100, "native ask smoke")
 			until(func() bool {
 				return w.rootRequestID != "" && w.busy && w.ask != nil && w.ask.form != nil && w.ask.messageID != 0 && w.ask.cancel == nil
 			})
@@ -165,7 +182,24 @@ func TestRealOMPAskCompatibility(t *testing.T) {
 				}
 			}
 			if w.ask.method != "form" || !strings.Contains(w.ask.questions[0].Question, "Which topic?") {
-				t.Fatalf("OMP form request was not represented as a native form: %+v", w.ask)
+				t.Fatal("OMP form request was not represented as a native form")
+			}
+			if scenario == "panel" {
+				token := openAskPanel(t, w, fake)
+				assertRoot()
+				value := `{"token":"` + token + `","fields":[
+					{"selected":[0],"text":""},{"selected":[2,0],"text":""},{"selected":[],"text":"Elixir"},
+					{"selected":[],"text":"  Keep the original root  "},{"selected":[],"text":"  First line\nSecond line  "},
+					{"selected":[],"text":""},{"selected":[],"text":"  Saved draft\nSecond line  "},{"selected":[],"text":""},
+					{"selected":[],"text":"4"},{"selected":[],"text":"OK"}]}`
+				if callAskPanel(t, w, "askSubmit", value).Error != "" || callAskPanel(t, w, "askSubmit", value).Error == "" {
+					t.Fatal("panel submission was not consumed exactly once")
+				}
+				until(func() bool { return queueState(t, w, 100) == "done" && w.ask == nil && w.askSending == 0 })
+				if w.client != client || w.turn != turn || harness.count() != 2 || researchBody(t, w, 100) != "ask-complete" {
+					t.Fatal("panel answer did not complete the original native Ask turn")
+				}
+				return
 			}
 			initial, _ := pickerView(t, fake)
 			if strings.Contains(initial, "<form>") || !strings.Contains(html.UnescapeString(initial), "Programming") {

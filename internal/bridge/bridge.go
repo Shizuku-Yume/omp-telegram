@@ -66,6 +66,7 @@ type Bridge struct {
 	forgetRequests       chan bindingForgetRequest
 	commandMenus         commandMenuState
 	panelCalls           chan *panelCall
+	widgetMu             sync.Mutex
 	display              atomic.Pointer[panelDisplay]
 	languageMu           sync.Mutex
 	interfaceLanguage    atomic.Uint32
@@ -82,6 +83,7 @@ type incoming struct {
 	callback  *telegram.CallbackQuery
 	stopDraft int64
 	panel     *panelCall
+	widget    *telegram.WidgetQuery
 }
 type target struct{ chat, thread int64 }
 
@@ -114,6 +116,9 @@ func supportedConversation(m *telegram.Message) bool {
 }
 
 func updateSender(u telegram.Update) (*telegram.Message, int64) {
+	if q := u.WidgetQuery; q != nil {
+		return widgetSender(u, q)
+	}
 	if stop := u.Stopped; stop != nil {
 		// Bot API draft stops have no sender. Only a one-to-one chat identifies the owner.
 		if stop.Chat.Type != "private" || stop.Chat.ID <= 0 || stop.DraftID == 0 || u.Message != nil || u.CallbackQuery != nil {
@@ -317,14 +322,19 @@ type runtimeLifecycle struct {
 }
 
 type worker struct {
-	b          *Bridge
-	log        *slog.Logger
-	key        target
-	input      chan incoming
-	panelCall  *panelCall
-	panelModel *panelModelOperation
-	panelStop  bool
-	client     *omp.Client
+	b                 *Bridge
+	log               *slog.Logger
+	key               target
+	input             chan incoming
+	panelCall         *panelCall
+	panelModel        *panelModelOperation
+	panelContext      panelContextState
+	panelModelHistory panelModelHistory
+	panelOnce         *panelOnceTask
+	panelSnapshot     panelStatusSnapshot
+	timeline          timelineState
+	panelStop         bool
+	client            *omp.Client
 	// Cross-worker deletion checks distinguish a live runtime from a retained logical claim.
 	sessionRuntimeActive   atomic.Bool
 	sessionRuntimeStarting atomic.Bool
@@ -961,7 +971,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				w = b.launchWorker(ctx, key, binding, false, nil)
 				workers[key] = w
 			}
-			input := incoming{id: in.ID, msg: m, callback: u.CallbackQuery}
+			input := incoming{id: in.ID, msg: m, callback: u.CallbackQuery, widget: u.WidgetQuery}
 			if u.Stopped != nil {
 				input.stopDraft = u.Stopped.DraftID
 			}
@@ -1002,6 +1012,9 @@ func (b *Bridge) runProgressJanitor(ctx context.Context, interval time.Duration)
 			return
 		case <-ticker.C:
 			b.reconcileProgressCleanup(ctx)
+			if b.panelEnabled() {
+				b.expireWidgetTest(ctx)
+			}
 		}
 	}
 }
@@ -1212,7 +1225,7 @@ func (b *Bridge) deliver(ctx context.Context) error {
 				clearBtwKeyboard = side.sent(message.MessageID, keyboard != nil)
 			}
 		case "photo", "document", "video":
-			_, err = b.tg.SendFile(ctx, o.Chat, o.Thread, o.Kind, o.Path, o.Name, o.Text, telegram.SendOptions{ReplyToMessageID: o.ReplyTo})
+			message, err = b.tg.SendFile(ctx, o.Chat, o.Thread, o.Kind, o.Path, o.Name, o.Text, telegram.SendOptions{ReplyToMessageID: o.ReplyTo})
 		default:
 			b.storeLog.Error("unsupported outbox content kind", "event", "outbox_read_failed", "reason", "invalid_kind")
 			return errors.New("unsupported outbox content kind")
@@ -1274,7 +1287,9 @@ func (b *Bridge) deliver(ctx context.Context) error {
 			}
 		}
 		if !retryExhausted {
-			if state == store.OutboxDone && (o.HeaderEditable || o.AssistantBody || o.FinalActions != "") {
+			if state == store.OutboxDone && o.Kind != "text" && b.panelEnabled() {
+				err = b.db.MarkAttachmentDelivered(o.ID, b.bot.ID, message.MessageID)
+			} else if state == store.OutboxDone && (o.HeaderEditable || o.AssistantBody || o.FinalActions != "") {
 				err = b.db.MarkOutputDelivered(o.ID, message.MessageID, o.Header, o.FinalActions)
 			} else {
 				err = b.db.MarkOutput(o.ID, state)
@@ -1604,7 +1619,7 @@ func (w *worker) clearFailedHostOperation() {
 }
 
 func (w *worker) sessionControlBusy() bool {
-	return w.migrationLocked() || w.taskOrSessionBusy() || w.busyRetryID != 0 ||
+	return w.migrationLocked() || w.taskOrSessionBusy() || w.panelOnceRunning() || w.busyRetryID != 0 ||
 		w.controlInProgress() || w.compacting || w.finishing || w.exportingSession != ""
 }
 
@@ -1614,7 +1629,7 @@ func (w *worker) canDispatch() bool {
 }
 
 func (w *worker) canReleaseRuntime() bool {
-	return w.btw.active == nil && !w.migrationLocked() && w.runtime == runtimeConnected && w.client != nil &&
+	return w.btw.active == nil && !w.panelOnceRunning() && !w.migrationLocked() && w.runtime == runtimeConnected && w.client != nil &&
 		!w.taskActive() && !w.taskOrSessionBusy() && w.busyRetryID == 0 && !w.controlInProgress() &&
 		!w.compacting && !w.finishing && !w.previewBusy && w.autoSessionName == nil &&
 		len(w.queue) == 0 && len(w.hostRequests) == 0 && w.providerUsage.pending == nil &&
@@ -2314,6 +2329,12 @@ func (w *worker) operationFinished(result operationResult) {
 		if uncertain {
 			w.releaseRuntimeWithReason(true, "failure")
 		}
+		if w.finishPanelContext(result, result.err == nil && !cancelled && !uncertain) {
+			if result.err == nil && !cancelled && !uncertain {
+				w.touchBinding()
+			}
+			return
+		}
 		if result.err != nil {
 			if uncertain {
 				w.say(w.tr(i18n.Msg.HandoffFailedOutcomeUncertainInstanceClosedWillResumeOn))
@@ -2329,6 +2350,7 @@ func (w *worker) operationFinished(result operationResult) {
 			w.say(w.tr(i18n.Msg.HandoffCompleted))
 		}
 	case "compact", "":
+		w.endTimelineCompact(result.err, result.cancelled)
 		w.completeSessionOperation()
 		uncertain := uncertainOperationOutcome(result.err, result.cancelled)
 		if uncertain {
@@ -2359,7 +2381,9 @@ func (w *worker) operationFinished(result operationResult) {
 			message = w.tr(i18n.Msg.CompactionCompletedContext, state.contextText(w.b.language()))
 		}
 		messageID, _ := result.meta.(int64)
-		w.finishMenuOrSay(messageID, message)
+		if !w.finishPanelContext(result, result.err == nil && !result.cancelled && !uncertain) {
+			w.finishMenuOrSay(messageID, message)
+		}
 	case "abort":
 		if w.steerFence.goal != nil && (result.err != nil || result.cancelled) {
 			w.retireTaskRuntime(w.tr(i18n.Msg.GoalOutcomeUncertain))
@@ -2476,8 +2500,10 @@ func (w *worker) teardownWorker(releaseSlot bool) {
 	if w.taskActive() && w.assistantDelivery.body {
 		interruptedReplies = w.remainingAssistantReplies(w.tr(i18n.Msg.OmpExitedTaskOutcomeUncertainWillNotReplayedAutomatically))
 	}
+	w.clearPanelOnce()
 	w.interruptModelMenu()
 	w.b.removeCommandMenu(w)
+	w.finishTimeline("uncertain")
 	completion := w.taskCompletionAttrs(w.active, "uncertain")
 	w.stopTyping()
 	w.resetIdleProbe()
@@ -3568,7 +3594,7 @@ func (w *worker) startInternalWithArgs(resume bool, target, expectedCWD string, 
 	if renameTopic {
 		w.renameNewTopic(info.CWD)
 	}
-	if !w.runtimeResuming && !(w.personal() && w.key.thread != 0 && oldMissing && !resume) {
+	if !w.runtimeResuming && !w.personal() {
 		w.say(w.tr(i18n.Msg.OmpReadyWorkspaceSession, info.CWD, info.ID))
 	}
 	w.announceDefaultModelFallback(c)
@@ -3607,6 +3633,10 @@ func (w *worker) announceDefaultModelFallback(client *omp.Client) {
 	w.say(w.tr(i18n.Msg.Session.DefaultModelFallback))
 }
 func (w *worker) handle(in incoming) {
+	if in.widget != nil {
+		w.handleWidget(in)
+		return
+	}
 	if in.panel != nil {
 		w.handlePanel(in.panel)
 		return
@@ -3973,6 +4003,7 @@ func (w *worker) handleSlash(in incoming, text string) {
 			return
 		}
 		w.beginSessionOperation(sessionOperationCompact)
+		w.beginTimelineCompact()
 		w.touchActivity()
 		ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 		var messageID int64
@@ -4649,6 +4680,7 @@ func (w *worker) taskCompletionAttrs(inboxID int64, result string) []slog.Attr {
 }
 
 func (w *worker) logTaskComplete(inboxID int64, result string) {
+	w.finishTimeline(result)
 	if attrs := w.taskCompletionAttrs(inboxID, result); len(attrs) != 0 {
 		w.log.LogAttrs(context.Background(), slog.LevelInfo, "task completed", attrs...)
 	}
@@ -5333,6 +5365,9 @@ func (w *worker) processEvent(raw []byte, beforeAck bool) {
 			return
 		}
 	}
+	if w.usesPanelDisplay() {
+		w.observePanelModel(e)
+	}
 	if w.replyStatusEvent(e) {
 		return
 	}
@@ -5371,6 +5406,7 @@ func (w *worker) processEvent(raw []byte, beforeAck bool) {
 	if w.taskRunning() && w.showThinkingPreview() {
 		w.updateThinkingPreview(e)
 	}
+	w.timelineCompactEvent(e.Type, raw)
 	if w.taskRunning() && w.collectTrace() {
 		w.traceEvent(e, raw)
 	}
@@ -6327,7 +6363,7 @@ func (w *worker) confirm(c confirmation, title string, options []string) {
 		c.user = w.owner
 	}
 	k := &telegram.Keyboard{}
-	var deleteButtons []telegram.Button
+	var groupedButtons []telegram.Button
 	choiceCount := 0
 	if (c.action == "model" || c.action == "args") && len(c.uiPages) > 0 {
 		page := c.page
@@ -6338,11 +6374,13 @@ func (w *worker) confirm(c confirmation, title string, options []string) {
 	}
 	for i, label := range options {
 		button := telegram.Button{Text: label, CallbackData: fmt.Sprintf("%s:%d", token, i)}
-		if c.action == "binding_delete" || c.action == "session_delete" {
+		if c.action == "ui" && w.personal() {
+			groupedButtons = append(groupedButtons, button)
+		} else if c.action == "binding_delete" || c.action == "session_delete" {
 			if i == 0 || c.action == "binding_delete" && i == 1 {
 				button.Style = "danger"
 			}
-			deleteButtons = append(deleteButtons, button)
+			groupedButtons = append(groupedButtons, button)
 		} else if i < choiceCount && c.action == "model" && w.personal() {
 			if i%2 == 0 {
 				k.InlineKeyboard = append(k.InlineKeyboard, nil)
@@ -6355,8 +6393,8 @@ func (w *worker) confirm(c confirmation, title string, options []string) {
 			k.InlineKeyboard = append(k.InlineKeyboard, []telegram.Button{button})
 		}
 	}
-	if len(deleteButtons) != 0 {
-		k.InlineKeyboard = append(k.InlineKeyboard, deleteButtons)
+	if len(groupedButtons) != 0 {
+		k.InlineKeyboard = append(k.InlineKeyboard, groupedButtons)
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, 10*time.Second)
 	w.touchActivity()
@@ -6478,7 +6516,7 @@ func (w *worker) callback(q *telegram.CallbackQuery) callbackResult {
 			return callbackDone
 		}
 	}
-	if c.uiSelectMenu && (q.Message == nil || q.Message.MessageID != c.messageID) {
+	if (c.uiSelectMenu || c.action == "ui" && w.personal()) && (q.Message == nil || q.Message.MessageID != c.messageID || w.personal() && (q.Message.Chat.ID != w.key.chat || q.Message.MessageThreadID != w.key.thread)) {
 		_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.ActionExpired))
 		return callbackDone
 	}
@@ -6573,7 +6611,11 @@ func (w *worker) callback(q *telegram.CallbackQuery) callbackResult {
 		w.stopActiveTask()
 		return callbackDone
 	}
-	_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.Received))
+	ack := ""
+	if !w.personal() {
+		ack = w.tr(i18n.Msg.Received)
+	}
+	_ = w.b.tg.AnswerCallback(ctx, q.ID, ack)
 	if c.action == "resume" || c.action == "export" {
 		delete(w.confirms, token)
 		messageID := c.messageID
@@ -6663,6 +6705,10 @@ func (w *worker) callback(q *telegram.CallbackQuery) callbackResult {
 
 // Menu completion records the user's choice, not the operation's success.
 func (w *worker) finishConfirmation(c confirmation, index int) {
+	if c.action == "ui" && w.personal() {
+		w.deleteAskInput(c.messageID, c.user)
+		return
+	}
 	if c.uiSelectMenu {
 		w.finishNativeSelection(c, index)
 		return
@@ -7017,7 +7063,7 @@ func (w *worker) showUISelectPage(c confirmation, page int, messageID int64) boo
 	keyboard := &telegram.Keyboard{}
 	current := c.uiPages[page]
 	for i := current.start; i < current.end; i++ {
-		appendSelectionButton(keyboard, i-current.start, telegram.Button{Text: strconv.Itoa(i + 1), CallbackData: fmt.Sprintf("%s:%d", token, i)})
+		w.appendAskChoice(keyboard, i-current.start, c.uiQuestion, i, telegram.Button{Text: strconv.Itoa(i + 1), CallbackData: fmt.Sprintf("%s:%d", token, i)})
 	}
 	var navigation []telegram.Button
 	if page > 0 {
@@ -7158,6 +7204,10 @@ func (w *worker) dropConfirmation(token string, c confirmation) {
 	w.releaseFinalAction(c.finalAction)
 	if w.previewStopToken == token {
 		w.previewStopToken = ""
+	}
+	if c.action == "ui" && w.personal() {
+		w.deleteAskInput(c.messageID, c.user)
+		return
 	}
 	w.queueKeyboardCleanup(c.messageID)
 }

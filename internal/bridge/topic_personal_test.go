@@ -103,7 +103,7 @@ esac
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.messages) != 3 || f.messages[2]["text"] != "Friday" || f.messages[2]["message_thread_id"] != float64(w.key.thread) {
-		t.Fatal("topic button failed to invoke the original adapter action in its topic")
+	if len(f.messages) != 3 || f.messages[2]["text"] != "Friday" || f.messages[2]["message_id"] != float64(2) || f.messages[2]["chat_id"] != float64(7) {
+		t.Fatal("topic button did not update its original reminder page in place")
 	}
 }

@@ -135,6 +135,7 @@ type MessageGenerationStopped struct {
 }
 
 type Update struct {
+	WidgetQuery   *WidgetQuery              `json:"widget_query,omitempty"`
 	Stopped       *MessageGenerationStopped `json:"stopped_message_generation,omitempty"`
 	UpdateID      int64                     `json:"update_id"`
 	Message       *Message                  `json:"message"`
@@ -143,7 +144,12 @@ type Update struct {
 
 type DisabledButton struct{}
 
+type WebAppInfo struct {
+	URL string `json:"url"`
+}
+
 type Button struct {
+	WebApp       *WebAppInfo     `json:"web_app,omitempty"`
 	Text         string          `json:"text"`
 	CallbackData string          `json:"callback_data,omitempty"`
 	Style        string          `json:"style,omitempty"`
@@ -376,7 +382,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 	var updates []Update
 	err := c.call(ctx, "getUpdates", map[string]any{
 		"offset": offset, "timeout": 30,
-		"allowed_updates": []string{"message", "callback_query", "stopped_message_generation"},
+		"allowed_updates": []string{"message", "callback_query", "stopped_message_generation", "widget_query"},
 	}, &updates, true)
 	return updates, err
 }

@@ -78,6 +78,11 @@ func (b *textBurst) add(in incoming, now time.Time) bool {
 }
 
 func (w *worker) receiveInput(b *textBurst, in incoming) {
+	// Passive dashboard refreshes must not split a burst of owner messages.
+	if in.panel != nil && !in.panel.mutation() {
+		w.handle(in)
+		return
+	}
 	if w.personal() && !w.taskActive() && !w.sessionControlBusy() && !w.hasRuntimeConfirmation() &&
 		w.autoSessionName == nil && !w.autoSessionNameReady && w.workspaceMove == nil &&
 		len(w.queue) == 0 && len(w.albums) == 0 && b.add(in, time.Now()) {

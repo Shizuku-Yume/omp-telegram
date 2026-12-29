@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"omp-telegram/internal/omp"
 )
@@ -23,7 +24,7 @@ func TestPanelModelCatalogIdentityAndPrivacy(t *testing.T) {
 		{"provider":"local","id":"/private/file"},
 		{"provider":"local","id":"bad\nname"}]}`))
 	requireStoreOK(t, err)
-	if !slices.Equal(choices, []panelModelChoice{{"router/group/model:beta", "group/model:beta"}, {"other/group/model:beta", "group/model:beta"}}) {
+	if !slices.Equal(choices, []panelModelChoice{{ID: "router/group/model:beta", Label: "group/model:beta"}, {ID: "other/group/model:beta", Label: "group/model:beta"}}) {
 		t.Fatal("catalog did not preserve unique, safe provider/model identities")
 	}
 }
@@ -33,7 +34,7 @@ func TestPanelModelStatusAndThinking(t *testing.T) {
 	requireStoreOK(t, json.Unmarshal([]byte(`{"model":{"provider":"local","id":"test","apiKey":"secret"},"thinkingLevel":"low","configuredThinkingLevel":"auto","thinkingLevels":["off","auto","low"],"contextUsage":{"tokens":400,"contextWindow":2000},"tokensPerSecond":12.5,"sessionFile":"/private/file","systemPrompt":"secret"}`), &state))
 	var view panelModelView
 	state.fill(&view, "high")
-	if view.Thinking != "auto" || !slices.Equal(view.Levels, []string{"off", "auto", "low"}) {
+	if view.Percent == nil || *view.Percent != 20 || !strings.Contains(view.Context, "20%") || view.Thinking != "auto" || !slices.Equal(view.Levels, []string{"off", "auto", "low"}) {
 		t.Fatal("effective or cached effort replaced the live selector")
 	}
 	text := state.status(view, []byte(`{"tokens":{"total":321},"cost":0.25,"sessionFile":"/private/file"}`))
@@ -99,7 +100,47 @@ func TestRealOMPPanelModelsCompatibility(t *testing.T) {
 	environment, err := omp.NewEnvironment("allowlist", []string{"HOME", "PI_CODING_AGENT_DIR", "TMPDIR", "PATH"}, nil)
 	requireStoreOK(t, err)
 	provider := &realOMPProvider{errors: make(chan string, 1)}
-	server := httptest.NewServer(http.HandlerFunc(provider.serve))
+	started := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
+			provider.serve(w, r)
+			return
+		}
+		var request struct {
+			Model    string
+			Messages []struct {
+				Role    string
+				Content json.RawMessage
+			}
+		}
+		if json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != "panel-only" {
+			provider.reject(w, "standalone task did not use the selected model")
+			return
+		}
+		var user string
+		for _, message := range request.Messages {
+			if message.Role == "user" {
+				user = realOMPContentText(message.Content)
+			}
+		}
+		provider.mu.Lock()
+		provider.calls++
+		provider.mu.Unlock()
+		if strings.Contains(user, "standalone stop") {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			return
+		}
+		if !strings.Contains(user, "standalone answer") {
+			provider.reject(w, "unexpected standalone request")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"id\":\"standalone\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"panel-only\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"one-answer\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"standalone\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"panel-only\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
 	t.Cleanup(server.Close)
 	model := func(id string, reasoning bool) string {
 		return fmt.Sprintf(`{"id":%q,"name":%q,"reasoning":%t,"input":["text"],"contextWindow":128000,"maxTokens":4096,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"compat":{"supportsReasoningEffort":true}}`, id, id, reasoning)
@@ -109,6 +150,7 @@ func TestRealOMPPanelModelsCompatibility(t *testing.T) {
 	config := filepath.Join(root, "native.yml")
 	requireStoreOK(t, os.WriteFile(config, []byte(`{"modelRoles":{"default":"openai/gpt-5"},"defaultThinkingLevel":"off","prewalk":{"enabled":false},"task":{"crossInstance":false},"disabledProviders":["ollama","llama.cpp","lm-studio","apple"]}`), 0600))
 	w, fake, command := setupWorkspaceWorker(t)
+	w.b.slots = make(chan struct{}, 2)
 	w.b.cfg.OMP, w.b.cfg.OMPEnvironment = binary, environment
 	w.b.cfg.OMPArgs = [][]string{{"--config", config, "--session-dir", filepath.Join(root, "sessions"), "--no-title", "--no-tools", "--no-lsp", "--no-extensions", "--no-skills", "--no-rules", "--no-ui"}}
 	command("/new " + filepath.Join(root, "workspace"))
@@ -155,5 +197,42 @@ func TestRealOMPPanelModelsCompatibility(t *testing.T) {
 	}
 	if count() != before || fake.messageCount() != messages || provider.count() != 0 {
 		t.Fatal("panel controls produced chat receipts or invoked the model")
+	}
+	original := w.client
+	for _, action := range []string{"answer", "stop"} {
+		p := &panelCall{Action: "model_once", Value: `{"model":"openai/panel-only","prompt":"standalone ` + action + `"}`, ctx: w.ctx, reply: make(chan panelReply, 1)}
+		w.panelModels(p)
+		realOMPUntil(t, w, provider, func() bool { return len(p.reply) != 0 })
+		r := <-p.reply
+		task, ok := r.Data.(panelOnceView)
+		if !ok || task.State != "running" {
+			t.Fatalf("standalone task not accepted: %s", r.Error)
+		}
+		if action == "stop" {
+			select {
+			case <-started:
+			case reason := <-provider.errors:
+				t.Fatal(reason)
+			case <-time.After(8 * time.Second):
+				t.Fatal("standalone cancellation never reached the provider")
+			}
+			cancel := &panelCall{Action: "model_cancel", Value: task.ID, ctx: w.ctx, reply: make(chan panelReply, 1)}
+			w.panelModels(cancel)
+			if (<-cancel.reply).Error != "" {
+				t.Fatal("standalone cancellation rejected")
+			}
+		}
+		realOMPUntil(t, w, provider, func() bool { return !w.panelOnceRunning() })
+		result := w.panelOnceSnapshot()
+		if result == nil || result.ID != task.ID || action == "answer" && (result.State != "done" || result.Text != "one-answer") || action == "stop" && result.State != "stopped" {
+			t.Fatal("standalone response did not match terminal state")
+		}
+		status := call("status", "")
+		if w.client != original || status.Model != "openai/gpt-5" || status.Thinking != "off" || len(w.b.slots) != 1 {
+			t.Fatal("standalone task changed the primary session or leaked a process slot")
+		}
+	}
+	if provider.count() != 2 {
+		t.Fatal("standalone task invoked the provider unexpectedly")
 	}
 }

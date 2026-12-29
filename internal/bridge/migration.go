@@ -343,7 +343,9 @@ func (w *worker) migrationFinished(result migrationResult) {
 			return
 		}
 		w.clearConfirmations()
-		w.say(w.tr(i18n.Msg.MigrationStartedHandoffMayTakeUpSBindingWill))
+		if run.inboxID >= 0 {
+			w.say(w.tr(i18n.Msg.MigrationStartedHandoffMayTakeUpSBindingWill))
+		}
 		source := m.Source
 		w.startMigrationJob("handoff", 180*time.Second, func(ctx context.Context) migrationResult {
 			cursor, err := omp.CaptureHandoff(source.Session, source.SessionID, source.Workspace)
@@ -484,7 +486,9 @@ func (w *worker) commitMigration(info omp.SessionInfo, planSnapshot omp.PlanSnap
 	target.Running, target.Interrupted, target.LastUsedAt = true, false, time.Now().Unix()
 	notice := w.tr(i18n.Msg.MigrationCompleteWorkspaceSessionOldSessionPreservedCanRestored, info.CWD, info.ID)
 	var err error
-	if run.recovery {
+	if run.recovery && run.inboxID == 0 {
+		err = w.b.db.ResolvePanelMigrationOld(m, target)
+	} else if run.recovery {
 		notice = w.tr(i18n.Msg.MigrationExplicitlyRecoveredWorkspaceSession, info.CWD, info.ID)
 		err = w.b.db.ResolveMigration(m, target, notice)
 	} else {
@@ -500,6 +504,11 @@ func (w *worker) commitMigration(info omp.SessionInfo, planSnapshot omp.PlanSnap
 		return
 	}
 	w.binding = target
+	if run.inboxID < 0 {
+		w.panelContext = panelContextState{generation: target.Generation, message: "已带着交接摘要切换到新会话。"}
+	} else if run.recovery && run.inboxID == 0 {
+		w.panelContext = panelContextState{generation: target.Generation, message: "已恢复原会话。"}
+	}
 	w.configuredThinking = m.Thinking
 	w.migration, w.migrationRun = nil, nil
 	if w.migrationCancel != nil {
@@ -551,6 +560,14 @@ func (w *worker) cancelMigration(kind string, notify bool) {
 	}
 	w.clearQueue()
 	w.releaseRuntimeWithReason(true, "migration")
+	if run != nil && run.inboxID <= 0 {
+		if run.recovery {
+			w.panelContext = panelContextState{generation: w.binding.Generation, action: "recoverOld", message: "恢复未完成。交接记录仍保留，请核对原会话后重试。"}
+		} else {
+			w.panelContext = panelContextState{generation: w.binding.Generation, message: "未能新建会话，原会话仍保留。请检查交接扩展和会话状态。"}
+		}
+		return
+	}
 	if notify && w.ctx.Err() == nil {
 		if w.migration != nil {
 			w.say(w.tr(i18n.Msg.MigrationNotConfirmedRuntimeStoppedBindingMigrationLockPreserved) + w.migrationStatus())

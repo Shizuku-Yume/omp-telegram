@@ -159,6 +159,8 @@ func (s *panelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch p.Action {
 	case "activity", "reminders":
 		s.b.panelActivity(p)
+	case "calendar_summary", "calendar_list", "recent_activity", "calendar_save", "calendar_later", "calendar_done", "calendar_cancel", "memory_list", "memory_detail", "memory_correct":
+		s.b.panelCompanion(p)
 	case "display":
 		s.mu.Lock()
 		display, err := s.b.savePanelDisplay(p.Value)
@@ -191,11 +193,17 @@ func (s *panelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *panelCall) valid() bool {
 	switch p.Action {
-	case "home", "models", "status", "sessions", "queue", "new", "stop", "activity":
+	case "home", "models", "sessions", "queue", "new", "stop", "activity", "model_result", "context", "compact", "handoff", "inherit", "calendar_summary", "recent_activity":
 		return p.Value == ""
+	case "status":
+		return p.Value == "" || p.Value == "detail"
+	case "widget":
+		return p.Value == "" || p.Value == "test" || p.Value == "off"
+	case "timeline", "artifacts", "ask", "calendar_list", "memory_list":
+		return true
 	case "reminders":
 		return p.Value == "" || activityAction.MatchString(p.Value)
-	case "thinking", "model", "resume", "display", "followup":
+	case "thinking", "model", "resume", "display", "followup", "model_favorite", "model_once", "model_cancel", "sessionRename", "sessionFavorite", "queueEdit", "queueCancel", "queueMove", "askSubmit", "askCancel", "artifactResend", "calendar_save", "calendar_later", "calendar_done", "calendar_cancel", "memory_detail", "memory_correct", "recoverOld":
 		return strings.TrimSpace(p.Value) != ""
 	default:
 		return false
@@ -204,7 +212,9 @@ func (p *panelCall) valid() bool {
 
 func (p *panelCall) mutation() bool {
 	switch p.Action {
-	case "new", "resume", "stop", "model", "thinking", "followup", "display":
+	case "widget":
+		return p.Value != ""
+	case "new", "resume", "stop", "model", "thinking", "followup", "display", "model_favorite", "model_once", "model_cancel", "sessionRename", "sessionFavorite", "queueEdit", "queueCancel", "queueMove", "compact", "handoff", "inherit", "askSubmit", "askCancel", "artifactResend", "calendar_save", "calendar_later", "calendar_done", "calendar_cancel", "memory_correct", "recoverOld":
 		return true
 	case "reminders":
 		return p.Value != "" && !strings.HasPrefix(p.Value, "pa:list:")

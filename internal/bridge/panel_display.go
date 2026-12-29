@@ -142,7 +142,7 @@ func (w *worker) collectTrace() bool {
 		return false
 	}
 	d := w.displaySettings()
-	return d.Progress || d.Details
+	return d.Progress || d.Details || w.usesPanelDisplay()
 }
 
 func (w *worker) showThinkingPreview() bool {

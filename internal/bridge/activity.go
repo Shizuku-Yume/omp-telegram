@@ -21,8 +21,9 @@ import (
 var activityAction = regexp.MustCompile(`^pa:(done|later|cancel|list):([a-f0-9]{16}|[0-9]{1,5})$`)
 
 type activityPage struct {
-	Text string              `json:"text"`
-	Rows [][]telegram.Button `json:"rows"`
+	Applied bool                `json:"applied,omitempty"`
+	Text    string              `json:"text"`
+	Rows    [][]telegram.Button `json:"rows"`
 }
 
 func (b *Bridge) readActivity(parent context.Context, action, id string) (activityPage, error) {
@@ -69,18 +70,22 @@ func (w *worker) showActivity(action, id string) {
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 	defer cancel()
+	if _, err = b.tg.Send(ctx, w.key.chat, w.key.thread, p.Text, telegram.SendOptions{Keyboard: w.activityKeyboard(p)}); err != nil {
+		w.say(b.local("Cannot show reminder buttons. Ask me about your reminders instead.", "按钮没能显示，可以直接问我有哪些提醒。"))
+	}
+}
+func (w *worker) activityKeyboard(page activityPage) *telegram.Keyboard {
 	if w.key.thread != 0 {
 		suffix := ":t" + strconv.FormatInt(w.key.thread, 10)
-		for _, row := range p.Rows {
+		for _, row := range page.Rows {
 			for i := range row {
 				row[i].CallbackData += suffix
 			}
 		}
 	}
-	if _, err = b.tg.Send(ctx, w.key.chat, w.key.thread, p.Text, telegram.SendOptions{Keyboard: &telegram.Keyboard{InlineKeyboard: p.Rows}}); err != nil {
-		w.say(b.local("Cannot show reminder buttons. Ask me about your reminders instead.", "按钮没能显示，可以直接问我有哪些提醒。"))
-	}
+	return &telegram.Keyboard{InlineKeyboard: page.Rows}
 }
+
 func (w *worker) handleActivityCallback(in incoming) bool {
 	q := in.callback
 	if !strings.HasPrefix(q.Data, "pa:") {
@@ -99,10 +104,31 @@ func (w *worker) handleActivityCallback(in incoming) bool {
 	if !w.mark(in.id, store.InboxSubmitted) {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(w.ctx, 4*time.Second)
+	page, err := w.b.readActivity(w.ctx, parts[1], parts[2])
+	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 	defer cancel()
-	_ = w.b.tg.AnswerCallback(ctx, q.ID, "")
-	w.showActivity(parts[1], parts[2])
+	notice := ""
+	if err != nil {
+		notice = "后台暂不可用，请刷新日程核对。"
+	} else if parts[1] != "list" {
+		notice = clipUTF16(page.Text, 180)
+	}
+	_ = w.b.tg.AnswerCallback(ctx, q.ID, notice)
+	if err == nil && parts[1] == "list" {
+		_ = w.b.tg.Edit(ctx, w.key.chat, m.MessageID, page.Text, w.activityKeyboard(page))
+	} else if err == nil && page.Applied {
+		// A due reminder is plain text. Preserve the owner's exact words, not
+		// a Markdown interpretation. A list still needs its other controls.
+		if strings.HasPrefix(m.Text, "我的提醒 · ") {
+			if updated, e := w.b.readActivity(w.ctx, "reminders", ""); e == nil {
+				_ = w.b.tg.Edit(ctx, w.key.chat, m.MessageID, updated.Text, w.activityKeyboard(updated))
+			}
+		} else if m.Text != "" {
+			_ = w.b.tg.EditReminder(ctx, w.key.chat, m.MessageID, clipUTF16(m.Text, 3800)+"\n\n"+notice)
+		} else {
+			w.queueKeyboardCleanup(m.MessageID)
+		}
+	}
 	w.mark(in.id, store.InboxDone)
 	return true
 }

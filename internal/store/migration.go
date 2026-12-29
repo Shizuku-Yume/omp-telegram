@@ -108,7 +108,8 @@ func migrationSessionGuard(tx *sql.Tx, bot int64, file, id string) error {
 }
 
 func (s *Store) PrepareMigration(m Migration) error {
-	if m.ID == "" || m.Source.Generation <= 0 || m.Source.Workspace == "" || m.Source.Session == "" || m.Source.SessionID == "" || m.InboxID <= 0 || m.Phase != "prepared" || m.SummaryEntryID != "" || m.SummaryHash != "" || m.CandidateFile != "" || m.CandidateID != "" {
+	// Negative inbox IDs are reserved for authenticated panel requests.
+	if m.ID == "" || m.Source.Generation <= 0 || m.Source.Workspace == "" || m.Source.Session == "" || m.Source.SessionID == "" || m.InboxID == 0 || m.Phase != "prepared" || m.SummaryEntryID != "" || m.SummaryHash != "" || m.CandidateFile != "" || m.CandidateID != "" {
 		return errors.New("invalid migration")
 	}
 	if m.CreatedAt == 0 {
@@ -255,15 +256,22 @@ func migrationSourceCAS(tx *sql.Tx, m Migration) error {
 }
 
 func (s *Store) CommitMigration(m Migration, target Binding, notice string) error {
-	return s.publishMigration(m, target, notice, false)
+	return s.publishMigration(m, target, notice, false, m.InboxID < 0)
 }
 
 func (s *Store) ResolveMigration(m Migration, target Binding, notice string) error {
-	return s.publishMigration(m, target, notice, true)
+	return s.publishMigration(m, target, notice, true, false)
 }
 
-func (s *Store) publishMigration(m Migration, target Binding, notice string, recovery bool) error {
-	if target.Bot != m.Source.Bot || target.Chat != m.Source.Chat || target.Thread != m.Source.Thread || target.Workspace != m.Source.Workspace || target.Generation != m.Source.Generation+1 || notice == "" {
+func (s *Store) ResolvePanelMigrationOld(m Migration, target Binding) error {
+	if target.Session != m.Source.Session || target.SessionID != m.Source.SessionID {
+		return ErrStaleMigration
+	}
+	return s.publishMigration(m, target, "", true, true)
+}
+
+func (s *Store) publishMigration(m Migration, target Binding, notice string, recovery, silent bool) error {
+	if target.Bot != m.Source.Bot || target.Chat != m.Source.Chat || target.Thread != m.Source.Thread || target.Workspace != m.Source.Workspace || target.Generation != m.Source.Generation+1 || !silent && notice == "" {
 		return errors.New("invalid migration target")
 	}
 	tx, err := s.DB.Begin()
@@ -313,8 +321,10 @@ func (s *Store) publishMigration(m Migration, target Binding, notice string, rec
 		return err
 	}
 	now := time.Now().Unix()
-	if _, err := tx.Exec("INSERT INTO outbox(inbox_id,chat,thread,text,state,reply_to,created_at,updated_at,next_attempt_at) VALUES(?,?,?,?,'pending',?,?,?,?)", current.InboxID, target.Chat, target.Thread, notice, replyTo, now, now, now); err != nil {
-		return fmt.Errorf("enqueue migration notice: %w", err)
+	if !silent {
+		if _, err := tx.Exec("INSERT INTO outbox(inbox_id,chat,thread,text,state,reply_to,created_at,updated_at,next_attempt_at) VALUES(?,?,?,?,'pending',?,?,?,?)", current.InboxID, target.Chat, target.Thread, notice, replyTo, now, now, now); err != nil {
+			return fmt.Errorf("enqueue migration notice: %w", err)
+		}
 	}
 	if _, err := tx.Exec("UPDATE inbox SET state='done',updated_at=? WHERE id=?", now, current.InboxID); err != nil {
 		return err

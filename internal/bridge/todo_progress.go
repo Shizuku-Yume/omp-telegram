@@ -119,6 +119,7 @@ func (w *worker) updateTodoProgress(eventType string, raw []byte) {
 		next.visibleRows(snapshot, w.progress.Todo, min(limit, next.total), occurrences)
 	}
 	w.progress.Todo = next
+	w.timelineTodo(next)
 }
 
 func (next *todoProgress) visibleRows(snapshot todoSnapshot, previous todoProgress, limit int, occurrences map[uint64]int) {

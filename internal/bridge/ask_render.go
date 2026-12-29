@@ -3,6 +3,7 @@ package bridge
 import (
 	"fmt"
 	"strings"
+	"unicode"
 
 	"omp-telegram/internal/i18n"
 	"omp-telegram/internal/telegram"
@@ -25,6 +26,26 @@ func planPages(body string) []string {
 	}
 	fence := strings.Repeat("`", n)
 	return telegram.SplitForTelegram(fence+"\n"+body+"\n"+fence, 3600)
+}
+
+// Preserve ordinal-only buttons for verbose labels and long menus. Never put
+// option values, previews or user-entered text into buttons or callbacks.
+func (w *worker) appendAskChoice(k *telegram.Keyboard, offset int, q askQuestion, index int, button telegram.Button) {
+	if !w.personal() || q.Multi || len(q.Options) > 6 {
+		appendSelectionButton(k, offset, button)
+		return
+	}
+	label := strings.TrimSpace(q.Options[index].Label)
+	if label != "" && utf16Length(label) <= 12 && !strings.ContainsFunc(label, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	}) {
+		button.Text += ". " + label
+	}
+	if offset%2 == 0 {
+		k.InlineKeyboard = append(k.InlineKeyboard, nil)
+	}
+	last := len(k.InlineKeyboard) - 1
+	k.InlineKeyboard[last] = append(k.InlineKeyboard[last], button)
 }
 
 func askOptionLabel(index int, label string) string {

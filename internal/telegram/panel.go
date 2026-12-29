@@ -2,6 +2,11 @@ package telegram
 
 import "context"
 
+// EditReminder preserves the literal reminder and retires its action buttons.
+func (c *Client) EditReminder(ctx context.Context, chat, message int64, text string) error {
+	return c.call(ctx, "editMessageText", map[string]any{"chat_id": chat, "message_id": message, "text": text, "link_preview_options": map[string]bool{"is_disabled": true}, "reply_markup": Keyboard{InlineKeyboard: [][]Button{}}}, nil, false)
+}
+
 func panelButton(url, button string) map[string]any {
 	return map[string]any{"text": button, "web_app": map[string]string{"url": url}}
 }

@@ -195,13 +195,20 @@ allowed_chats = [123456789]
 - 配置 `panel_url` 后, 左下角直接打开面板, 不再显示命令列表. Telegram 不会传入当前话题, 请先选好操作对象. 切换模型, 思考等级和显示设置, 查看状态, 切换会话, 管理任务和提醒, 查看后台活动都在面板里完成, 不往聊天发送菜单. 显示设置跨话题生效, 重启后保留. 仍可手输命令, `/panel` 可获取备用入口.
 - `summary` 和 `verbose` 自动显示草稿, 无需手动开启进度. `typing-only` 仅保留输入提示, `off` 两者都关闭. 见[进度界面](#进度界面).
 
+面板沿用客户端的初始高度, 在前台自动刷新首页. 点上下文用量查看状态. 模型按系列分组, 可收藏或查看最近使用记录. 故障提示来自实际请求, 不是主动探测. 临时任务在同一工作目录单独运行, 不读取当前聊天历史, 不改变主模型, 需要一个空闲进程位. 遇到交互请求会停止, 不撤销已完成的文件操作.
+
+- 会话: 支持搜索, 收藏和修改面板名称. 可以新建空白会话, 也可启用 `omp.migration_extension = true` 后带着模型生成的交接摘要新建, 保留原会话. 在上下文页也可单独压缩或交接, 不切换会话.
+- 任务: 可编辑或调整符合条件的待发送普通文本, 单独取消任务, 查看执行轨迹. 公开思考摘要与清单受显示开关控制. 成果页列出投递记录保留期内的文件, 照片和视频. 仅有 Telegram 消息回执的工具附件可以重发.
+- 复杂问题可从原消息打开表单, 聊天内仍有备用操作. 面板签名 30 分钟后过期, 可从菜单重新打开.
+- 日历, 近况和记忆更正需要扩展版 `activity_command` 适配器. [Telegram 限制生产环境使用 Widget](https://github.com/tdlib/telegram-bot-api/issues/947). 默认使用普通提醒. 开放后可在显示偏好里发送测试卡片, 在设备上点按确认后才会启用, 设置对所有客户端生效.
+
 以下 `[telegram]` 选项默认为空, 仅在开启个人聊天后可配置. 可执行程序须可信且使用绝对路径.
 
 | 配置项 | 设置与用法 |
 | --- | --- |
 | `sticker_dir` | 存放静态 `.webp` 贴纸的已有目录, 使用绝对路径. Agent 可列出贴纸并按名称发送. |
 | `speech_command` | 单独发送一条语音 (最多 120 秒且不超过 8 MB). 随附程序在你的服务器上转写, 转录文本会发给模型. Agent 每条语音最多可朗读 500 字. |
-| `panel_url` | 用可信 HTTPS 地址托管 [index.html](contrib/panel/index.html), 如 `https://example.org/shortcuts/`, 不带凭据, 查询参数或片段. 将同目录 `/shortcuts/api` 反向代理至 Bridge 所在主机的 `http://127.0.0.1:18936/api`. 保留 `Origin` 和 `Authorization`, 不记录鉴权头, 禁用缓存. 请在 Telegram 内打开, 30 分钟后重新打开以续期. |
+| `panel_url` | 用可信 HTTPS 地址托管整个 [panel 目录](contrib/panel/), 如 `https://example.org/shortcuts/`, 不带凭据, 查询参数或片段. 将同目录 `/shortcuts/api` 反向代理至 Bridge 所在主机的 `http://127.0.0.1:18936/api`. 保留 `Origin` 和 `Authorization`, 不记录鉴权头, 禁用缓存. 请在 Telegram 内打开, 30 分钟后重新打开以续期. |
 | `activity_command` | 自备可执行程序处理 `/activity` 和 `/reminders`. 程序接收 `action` 和 `id` 两个参数, 须在 3 秒内返回含 `text` 和可选 `rows` 的 JSON. 见[程序接口](doc/architecture.zh.md#个人聊天). |
 
 随附的中文小雅语音模型的训练数据**仅限非商用**. 在 Ubuntu ARM64 上安装 `python3.12-venv` 和 `ffmpeg` 后, 用服务账号运行 `contrib/speech/install /absolute/path/to/new-directory`. 请指定尚不存在, 可写且不含逗号的路径. 将安装程序输出的可执行文件路径填入 `speech_command`, 再重启 Bridge.

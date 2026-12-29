@@ -152,13 +152,13 @@ Linux 上通过 [`startProcess`](../internal/omp/process_linux.go) 启动的原�
 
 ## 个人聊天
 
-未显式启用个人聊天时, [`personalSettings`](../internal/config/personal.go) 拒绝个人聊天专用配置. 启用时, 两个允许列表必须各自只含同一个正 ID. [个人聊天控制](../internal/bridge/personal.go) 仅用于 owner 的普通私聊 (thread ID 为 0). Worker 空闲且队列为空时, 先写入或移除数据目录中的 `work-mode` 文件, 再公布模式变更. 文件不存在时使用 `/chat` (仅显示正在输入); `/work` 恢复任务进度, 仍遵守 `progress_mode = "off"`.
+未显式启用个人聊天时, [`personalSettings`](../internal/config/personal.go) 拒绝个人聊天专用配置. 启用时, 两个允许列表必须各自只含同一个正 ID. [个人聊天控制](../internal/bridge/personal.go) 仅用于 owner 的普通私聊 (thread ID 为 0). 每个任务默认隐藏进度. 除非 `progress_mode = "off"`, Agent 可用 `telegram_social` 的 `progress` 动作显示本次任务进度. 不持久化此选择.
 
-在 `/chat` 下, 空闲 worker [合并连续短消息](../internal/bridge/burst.go), 每条最多 160 字, 排除命令, 回复, 媒体, 多行文字和带问号的消息. 停顿 800 ms, 总时长达到 2.5 秒, 收到第 6 条或遇到不符合条件的输入时立即结束收集. 恢复时还依据 Telegram 时间戳限制合并范围. 各条消息保持 pending, 直到 `MergePending` 将换行拼接的输入保存到首条 inbox ID 下. 单条非结构化短回复可按空行拆成最多 4 条气泡 (总计不超过 1200 字节). 交付 worker 共享各 chat 最近一次成功发送的时间, 让同一 inbox 项的后续分片间隔 300 ms.
+空闲 worker [合并连续短消息](../internal/bridge/burst.go), 每条最多 160 字, 排除命令, 回复, 媒体, 多行文字和带问号的消息. 停顿 800 ms, 总时长达到 2.5 秒, 收到第 6 条或遇到不符合条件的输入时立即结束收集. 恢复时还依据 Telegram 时间戳限制合并范围. 各条消息保持 pending, 直到 `MergePending` 将换行拼接的输入保存到首条 inbox ID 下. 单条非结构化短回复可按空行拆成最多 4 条气泡 (总计不超过 1200 字节). 交付 worker 共享各 chat 最近一次成功发送的时间, 让同一 inbox 项的后续分片间隔 300 ms.
 
-[`telegram_social`](../internal/bridge/social.go) 只提供表情回应和已配置的语音及贴纸动作. Worker 指定目标 chat 和当前消息 ID, 再次校验动作, 按 client 和 generation 隔离异步结果. `speech_command transcribe FILE` 从 stdout 返回转录文本供模型使用. `speech_command speak` 从 stdin 读取文字, 向 stdout 写入供 Telegram 发送的 Ogg Opus 音频. 送达状态不明时不自动重试.
+[`telegram_social`](../internal/bridge/social.go) 提供进度、表情回应和已配置的语音及贴纸动作. 成功结束的轮次若已确认送达表情、语音或贴纸, 则无需补发文字. 列出贴纸或开启进度不算回复. Worker 指定目标 chat 和当前消息 ID, 再次校验动作, 按 client 和 generation 隔离异步结果. `speech_command transcribe FILE` 从 stdout 返回转录文本供模型使用. `speech_command speak` 从 stdin 读取文字, 向 stdout 写入供 Telegram 发送的 Ogg Opus 音频. 送达状态不明时不自动重试.
 
-[回复键盘](../internal/telegram/panel.go) 打开静态 Mini App. `WebAppData` 不可信. 仅接受 owner 在普通私聊单独发送的 `activity`, `reminders`, `chat`, `work`, `model`, `thinking`, `status`, `queue` 或 `sticker`, 交给已有 slash 命令处理, 忽略其他内容. 原始数据不得传给模型或子进程.
+[回复键盘](../internal/telegram/panel.go) 打开静态 Mini App. `WebAppData` 不可信. 仅接受 owner 在普通私聊单独发送的 `activity`, `reminders`, `model`, `thinking`, `status` 或 `queue`, 交给已有 slash 命令处理, 忽略其他内容. 原始数据不得传给模型或子进程.
 
 Bridge 直接执行 [`activity_command`](../internal/bridge/activity.go), 传入 `action` 和 `id` 两个参数. 初始动作 `activity` 和 `reminders` 的 ID 为空字符串. 环境仅含 `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin` 和 `PYTHONDONTWRITEBYTECODE=1`. 外部程序负责提醒状态, 过期和去重, 须在 3 秒内成功退出并向 stdout 输出最多 32 KiB 的 JSON, 例如:
 

@@ -14,7 +14,6 @@ import (
 
 	"omp-telegram/internal/media"
 	"omp-telegram/internal/omp"
-	"omp-telegram/internal/store"
 	"omp-telegram/internal/telegram"
 )
 
@@ -27,6 +26,9 @@ func (w *worker) telegramTools() []map[string]any {
 		return telegramSendTools
 	}
 	actions := []string{"react"}
+	if w.b.cfg.ProgressMode != "off" {
+		actions = append(actions, "progress")
+	}
 	if w.b.cfg.SpeechCommand != "" {
 		actions = append(actions, "voice")
 	}
@@ -35,10 +37,10 @@ func (w *worker) telegramTools() []map[string]any {
 	}
 	return append(telegramSendTools, map[string]any{
 		"name": socialTool, "label": "Telegram personal reply", "loadMode": "essential",
-		"description": "Optionally reply in the current private Telegram chat. react: one standard emoji on the current user message. voice: speak up to 500 characters. stickers: list available names. sticker: send one listed name. Only the actions in the schema are enabled. Sends immediately; do not repeat the same content as text or retry an uncertain send.",
+		"description": "Choose how to reply in this private chat. react: one standard emoji on the current message. voice: speak up to 500 characters. sticker: send one sticker by name. stickers: list names. progress: show live progress for this task only when useful. Use only available actions. A sent reply needs no text echo; do not retry an uncertain send.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": actions},
-			"value":  map[string]any{"type": "string", "description": "Emoji, spoken text, or sticker name. Omit for stickers."},
+			"value":  map[string]any{"type": "string", "description": "Emoji, spoken text, or sticker name. Omit for stickers and progress."},
 		}, "required": []string{"action"}, "additionalProperties": false},
 	})
 }
@@ -52,23 +54,27 @@ type socialRequest struct {
 // is ever taken from tool arguments.
 func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
 	switch r.Action {
+	case "progress":
+		if b.cfg.ProgressMode == "off" || r.Value != "" {
+			return "Progress must be enabled and takes no value."
+		}
 	case "voice":
 		if b.cfg.SpeechCommand == "" {
 			return b.local("Voice is not configured.", "尚未配置语音.")
 		}
 		if r.Value == "" || utf8.RuneCountInString(r.Value) > 500 {
-			return b.local("Use /voice <text> (up to 500 characters), or reply to a bot message with /voice.", "用法: /voice <文本> (最多 500 字), 或回复机器人的文字消息发送 /voice.")
+			return "Provide 1 to 500 characters of speech."
 		}
 	case "stickers", "sticker":
 		if b.cfg.StickerDir == "" {
 			return b.local("Stickers are not configured.", "尚未配置贴纸.")
 		}
 		if r.Action == "sticker" && !stickerName.MatchString(r.Value) || r.Action == "stickers" && r.Value != "" {
-			return b.local("Use /sticker to list sticker names.", "用 /sticker 查看贴纸名称.")
+			return "Use stickers without a value to list names, then sticker with one name."
 		}
 	case "react":
 		if messageID <= 0 || telegram.StandardReaction(r.Value) == "" {
-			return b.local("Reply to a message with /react <one standard Telegram emoji>.", "请回复一条消息并发送 /react <一个 Telegram 支持的表情>.")
+			return "A reaction needs a current message and one standard Telegram emoji."
 		}
 	default:
 		return "Unsupported Telegram action."
@@ -92,69 +98,6 @@ func (b *Bridge) stickerList() string {
 		return b.local("No stickers available.", "暂无可用贴纸.")
 	}
 	return strings.Join(names, ", ")
-}
-
-func (w *worker) handleSocial(in incoming, command, args string) bool {
-	if !w.personal() || in.msg == nil || in.msg.From == nil || in.msg.From.ID != w.key.chat {
-		return false
-	}
-	r := socialRequest{Value: strings.TrimSpace(args)}
-	var messageID int64
-	reply := in.msg.ReplyToMessage
-	if reply != nil && (reply.Chat.ID != w.key.chat || reply.MessageThreadID != 0) {
-		reply = nil
-	}
-	switch command {
-	case "/voice":
-		r.Action = "voice"
-		if r.Value == "" && reply != nil && reply.From != nil && reply.From.ID == w.b.bot.ID {
-			r.Value = strings.TrimSpace(reply.Text)
-		}
-	case "/sticker":
-		r.Action = "sticker"
-		if r.Value == "" {
-			r.Action = "stickers"
-		}
-	case "/react":
-		r.Action = "react"
-		if reply != nil {
-			messageID = reply.MessageID
-		}
-	default:
-		return false
-	}
-	if problem := w.b.socialProblem(r, messageID); problem != "" {
-		w.say(problem)
-		return true
-	}
-	if r.Action == "stickers" {
-		w.say(w.b.stickerList())
-		return true
-	}
-	if !w.mark(in.id, store.InboxSubmitted) {
-		return true
-	}
-	w.initMedia()
-	select {
-	case w.b.mediaSlots <- struct{}{}:
-	default:
-		w.say(w.b.local("Media is busy. Try again shortly.", "媒体处理中, 请稍后再试."))
-		return true
-	}
-	b, chat, parent := w.b, w.key.chat, w.ctx
-	w.background.Add(1)
-	go func() {
-		defer w.background.Done()
-		defer func() { <-b.mediaSlots }()
-		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
-		defer cancel()
-		if err := b.sendSocial(ctx, chat, messageID, r); err != nil && parent.Err() == nil {
-			if err := b.db.Enqueue(chat, 0, b.socialFailure()); err != nil {
-				b.fail(err)
-			}
-		}
-	}()
-	return true
 }
 
 func (b *Bridge) sendSocial(ctx context.Context, chat, messageID int64, r socialRequest) error {
@@ -208,7 +151,12 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		w.sendHostResult(client, event.ID, problem, true)
 		return
 	}
-	if r.Action == "stickers" {
+	switch r.Action {
+	case "progress":
+		w.showProgress = true
+		w.sendHostResult(client, event.ID, "Progress enabled for this task.", false)
+		return
+	case "stickers":
 		w.sendHostResult(client, event.ID, w.b.stickerList(), false)
 		return
 	}
@@ -239,5 +187,6 @@ func (w *worker) finishSocial(result sendResult) {
 		w.sendHostResult(result.client, result.id, w.b.socialFailure(), true)
 		return
 	}
+	w.assistantDelivery.socialSent = true
 	w.sendHostResult(result.client, result.id, "Sent to the current Telegram chat.", false)
 }

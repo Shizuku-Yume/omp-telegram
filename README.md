@@ -188,15 +188,15 @@ allowed_users = [123456789]
 allowed_chats = [123456789]
 ```
 
-- `/chat` (initial mode) shows typing only. When idle, the bot can combine up to six short messages into one prompt and send short prose replies in separate bubbles. `/work` restores task progress. Switch when idle with an empty queue. The choice survives restarts until you switch again.
-- Reply with `/react <emoji>` to add one standard Telegram reaction. The agent can also react to your current message and immediately send configured voice notes or stickers. Check the chat before retrying an unconfirmed send.
+- Chat normally. The agent can react to your message, send stickers or speak when configured. It can separate short messages with blank lines. The bridge can combine up to six consecutive short inputs when idle.
+- Progress is quiet by default. The agent can show it for the current task unless `progress_mode = "off"`. The next task starts quietly. The menu keeps model, thinking, stop and session controls; `/panel` is optional.
 
 These optional `[telegram]` keys default to empty and require personal chat. Use trusted executables with absolute paths.
 
 | Key | Setup and use |
 | --- | --- |
-| `sticker_dir` | Existing absolute directory of static `.webp` stickers. `/sticker` lists names; `/sticker <name>` sends one without the extension. |
-| `speech_command` | Send a standalone voice note (up to 120 seconds and 8 MB). The supplied helper transcribes it on your server. The bridge passes the transcript to OMP for the model. Use `/voice <text>` or reply to the bot's text with `/voice` (up to 500 characters). |
+| `sticker_dir` | Existing absolute directory of static `.webp` stickers the agent can list and send by name. |
+| `speech_command` | Send a standalone voice note (up to 120 seconds and 8 MB). The supplied helper transcribes it on your server. The bridge passes the transcript to OMP for the model. The agent can speak up to 500 characters per voice note. |
 | `panel_url` | Serve [index.html](contrib/panel/index.html) over HTTPS without URL credentials, query or fragment. Send `/panel` and open it only from the private chat's reply keyboard. It sends fixed actions to the bot; no custom backend is needed. |
 | `activity_command` | Supply your own executable for `/activity` and `/reminders`. It receives `action` and `id` as arguments and must return JSON with `text` and optional `rows` within 3 seconds. See the [adapter contract](doc/architecture.md#personal-chat). |
 

@@ -444,11 +444,7 @@ func (w *worker) maybeFinishSteeredRoot() {
 	}
 	switch fence.terminal {
 	case terminalDone:
-		if !w.hasAssistantBody() {
-			w.finishUncertain(w.tr(i18n.Msg.OmpEndedWithoutConfirmedTextResultTaskOutcomeUncertain))
-		} else {
-			w.finishReplyWithStatus(false)
-		}
+		w.finishConfirmedReply()
 	case terminalCancelled:
 		w.finishCancelled(w.tr(i18n.Msg.TaskCancelledBeforeCompletion))
 	case terminalUncertain:

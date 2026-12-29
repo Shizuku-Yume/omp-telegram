@@ -67,7 +67,6 @@ type Bridge struct {
 	commandMenus         commandMenuState
 	languageMu           sync.Mutex
 	interfaceLanguage    atomic.Uint32
-	workMode             atomic.Bool
 	pace                 personalDeliveryPace
 	providerUsage        providerUsageCache
 	previews             previewMessages
@@ -263,6 +262,7 @@ type taskState struct {
 	reviewCancelled       bool
 	uiStopped             bool
 	activeInputKind       queuedInputKind
+	showProgress          bool
 }
 
 type controlOperation uint8
@@ -725,10 +725,6 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	b := &Bridge{cfg: cfg, version: version, db: db, tg: tg, bot: bot, log: log, telegramLog: telegramLog, storeLog: storeLog, mediaLog: mediaLog, rpcLog: rpcLog, slots: make(chan struct{}, cfg.MaxWorkers), fatal: make(chan error, 1), mediaSlots: make(chan struct{}, 2), resumeSlots: make(chan struct{}, 2), ctx: ctx, workerExits: make(chan workerExit), forgetRequests: make(chan bindingForgetRequest, 16)}
-	if cfg.PersonalChat {
-		_, statErr := os.Stat(b.workFlag())
-		b.workMode.Store(statErr == nil)
-	}
 	if err := b.initializeArgsSelection(); err != nil {
 		cancel()
 		storeLog.Error("OMP argument selection load failed", "event", "omp_args_selection_failed", "error_kind", "persistence")
@@ -1518,6 +1514,7 @@ func (w *worker) clearTask() {
 	w.busy = false
 	w.rootRequestID = ""
 	w.activeInputKind = queuedPrompt
+	w.showProgress = false
 	w.research.root, w.research.command, w.research.roundOpen = false, false, false
 }
 
@@ -3709,7 +3706,7 @@ func (w *worker) handleSlash(in incoming, text string) {
 	if cmd == "/guided-goal" {
 		cmd = "/guided_goal"
 	}
-	if w.personal() && w.handlePersonal(in, cmd, slashCommandArguments(tail)) {
+	if w.personal() && w.handlePersonal(in, cmd) {
 		return
 	}
 	if !knownBridgeCommand(cmd) {
@@ -4999,11 +4996,19 @@ func (w *worker) finishTerminal(e rpcEvent) {
 	case terminalCancelled:
 		w.finishCancelled(w.tr(i18n.Msg.TaskCancelledBeforeCompletion))
 	case terminalDone:
-		if !w.hasAssistantBody() {
-			w.finishUncertain(w.tr(i18n.Msg.OmpEndedWithoutConfirmedTextResultTaskOutcomeUncertain))
-			return
-		}
+		w.finishConfirmedReply()
+	}
+}
+
+func (w *worker) finishConfirmedReply() {
+	switch {
+	case w.hasAssistantBody():
 		w.finishReplyWithStatus(false)
+	case w.assistantDelivery.socialSent:
+		// Telegram already acknowledged the reply. Retire any preview without a text receipt.
+		w.finishResult(true)
+	default:
+		w.finishUncertain(w.tr(i18n.Msg.OmpEndedWithoutConfirmedTextResultTaskOutcomeUncertain))
 	}
 }
 

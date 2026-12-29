@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"omp-telegram/internal/config"
-	"omp-telegram/internal/telegram"
 )
 
 func TestSocialRequestBoundaries(t *testing.T) {
@@ -49,7 +48,16 @@ func TestSocialRequestBoundaries(t *testing.T) {
 	}
 }
 
+func personalTask(t *testing.T) *worker {
+	w := fenceWorker(t)
+	w.key = target{chat: 7}
+	w.b.cfg.PersonalChat = true
+	w.b.cfg.AllowedUsers, w.b.cfg.AllowedChats = []int64{7}, []int64{7}
+	return w
+}
+
 func TestSocialReactionTargets(t *testing.T) {
+	w := personalTask(t)
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
 	var ids []int64
@@ -69,24 +77,18 @@ func TestSocialReactionTargets(t *testing.T) {
 		ids = append(ids, request.Message)
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":true}`))}, nil
 	})
-	b := &Bridge{cfg: config.Config{PersonalChat: true, AllowedChats: []int64{7}, AllowedUsers: []int64{7}}, tg: telegram.New("test", nil)}
-	w := testWorker(t, &worker{ctx: t.Context(), b: b, key: target{chat: 7}})
-	in := incoming{msg: &telegram.Message{From: &telegram.User{ID: 8}, MessageID: 42, Chat: telegram.Chat{ID: 7, Type: "private"}, ReplyToMessage: &telegram.Message{MessageID: 31, Chat: telegram.Chat{ID: 7}}}}
-	if w.handleSocial(in, "/react", "❤️") {
-		t.Fatal("accepted another sender")
+	w.activeReplyTo = 42
+	fenceBatch(t, w, "react", socialTool)
+	w.event([]byte(`{"type":"host_tool_call","id":"request-1","toolCallId":"react","toolName":"telegram_social","arguments":{"action":"react","value":"❤️"}}`))
+	w.preparedSend(fencePrepare(t, w))
+	if len(ids) != 1 || ids[0] != 42 {
+		t.Fatalf("reaction targets = %v, want only the active message", ids)
 	}
-	in.msg.From.ID = 7
-	if !w.handleSocial(in, "/react", "❤️") {
-		t.Fatal("did not handle reply reaction")
+	w.event([]byte(`{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[]}]}`))
+	var extras int
+	requireStoreOK(t, w.b.db.DB.QueryRow("SELECT count(*) FROM outbox WHERE inbox_id=99").Scan(&extras))
+	if queueState(t, w, 99) != "done" || extras != 0 {
+		t.Fatalf("confirmed reaction triggered a text receipt or failure, extra messages: %d", extras)
 	}
 	w.background.Wait()
-	w.owner, w.activeReplyTo = 7, 42
-	w.hostSocial(nil, rpcEvent{ID: "id", Arguments: json.RawMessage(`{"action":"react","value":"❤️"}`)})
-	w.background.Wait()
-	if result := <-w.sendResults; result.err != nil {
-		t.Fatal(result.err)
-	}
-	if len(ids) != 2 || ids[0] != 31 || ids[1] != 42 {
-		t.Fatalf("reaction targets = %v, want quoted message then active user message", ids)
-	}
 }

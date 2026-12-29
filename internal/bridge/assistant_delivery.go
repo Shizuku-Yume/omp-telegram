@@ -25,6 +25,7 @@ type assistantDelivery struct {
 	messages       int
 	bytes          int
 	body           bool
+	socialSent     bool
 	staged         bool
 	statusOutboxID int64
 }

@@ -14,27 +14,47 @@ func TestPersonalModeScopeAndUI(t *testing.T) {
 	if !w.casual() || !w.progressHidden() || b.personalChat(-22, 0) || b.personalChat(22, 8) || b.personalChat(23, 0) {
 		t.Fatal("casual mode leaked or was disabled")
 	}
-	if err := b.setWorkMode(true); err != nil {
-		t.Fatal(err)
+}
+
+func TestPersonalProgressOnlyForCurrentTask(t *testing.T) {
+	w := personalTask(t)
+	w.b.cfg.ProgressMode = "typing-only"
+	fenceBatch(t, w, "call", socialTool)
+	w.event([]byte(`{"type":"host_tool_call","id":"progress-1","toolCallId":"call","toolName":"telegram_social","arguments":{"action":"progress"}}`))
+	if w.progressHidden() || w.casual() {
+		t.Fatal("agent could not enable progress for its task")
 	}
-	if w.casual() || w.progressHidden() || !w.personal() {
-		t.Fatal("work mode did not switch presentation")
+	w.event([]byte(`{"type":"agent_end"}`))
+	if queueState(t, w, 99) != "uncertain" {
+		t.Fatal("progress alone was mistaken for a reply")
 	}
-	if err := b.setWorkMode(false); err != nil {
-		t.Fatal(err)
+	w.beginTask(queued{id: 100, user: 7})
+	if !w.progressHidden() || !w.casual() {
+		t.Fatal("progress leaked into next conversation turn")
 	}
-	if !w.casual() || !w.progressHidden() {
-		t.Fatal("daily mode did not restore")
+	w.b.cfg.ProgressMode = "off"
+	if w.b.socialProblem(socialRequest{Action: "progress"}, 7) == "" {
+		t.Fatal("overrode disabled progress")
 	}
-	b.cfg.PanelURL = "https://example.org/panel/"
-	msg := &telegram.Message{Chat: telegram.Chat{ID: 22, Type: "private"}, From: &telegram.User{ID: 22}, WebAppData: &telegram.WebAppData{Data: "work\n/stop"}}
-	if !w.handlePanelData(incoming{msg: msg}) || !w.casual() {
-		t.Fatal("untrusted WebApp command escaped whitelist")
-	}
-	msg.WebAppData.Data = "work"
-	msg.From.ID = 23
-	if !w.handlePanelData(incoming{msg: msg}) || !w.casual() {
-		t.Fatal("accepted non-owner WebApp action")
+}
+
+func TestPersonalPanelRejectsStaleAndForeignActions(t *testing.T) {
+	w, _, _ := setupWorkspaceWorker(t)
+	w.key = target{chat: 7}
+	w.b.cfg.PersonalChat = true
+	w.b.cfg.AllowedUsers, w.b.cfg.AllowedChats = []int64{7}, []int64{7}
+	w.b.cfg.PanelURL = "https://example.org/panel/"
+	for i, data := range []string{"work\n/stop", "work", "chat", "sticker", "voice", "react", "queue"} {
+		id := int64(i + 1)
+		requireStoreOK(t, w.b.db.Accept(id, []byte(`{}`)))
+		msg := &telegram.Message{Chat: telegram.Chat{ID: 7, Type: "private"}, From: &telegram.User{ID: 7}, WebAppData: &telegram.WebAppData{Data: data}}
+		if data == "queue" {
+			msg.From.ID = 8
+		}
+		w.handlePanelData(incoming{id: id, msg: msg})
+		if queueState(t, w, id) != "ignored" {
+			t.Fatalf("accepted stale or foreign panel action %q", data)
+		}
 	}
 }
 func TestPersonalActivityLimits(t *testing.T) {

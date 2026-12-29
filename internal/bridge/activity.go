@@ -59,7 +59,7 @@ func (w *worker) showActivity(action, id string) {
 	b := w.b
 	p, err := w.activity(action, id)
 	if err != nil {
-		w.say(b.local("Activity is busy. Try /reminders later.", "巡检处理中或未连接。请稍后重试。"))
+		w.say(b.local("Activity is busy. Try again later.", "巡检处理中或未连接。请稍后重试。"))
 		return
 	}
 	if len(p.Rows) == 0 {
@@ -69,7 +69,7 @@ func (w *worker) showActivity(action, id string) {
 	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 	defer cancel()
 	if _, err = b.tg.Send(ctx, w.key.chat, 0, p.Text, telegram.SendOptions{Keyboard: &telegram.Keyboard{InlineKeyboard: p.Rows}}); err != nil {
-		w.say(b.local("Cannot show reminder buttons. Try /reminders.", "未能显示按钮，请重试 /reminders。"))
+		w.say(b.local("Cannot show reminder buttons. Ask me about your reminders instead.", "按钮没能显示，可以直接问我有哪些提醒。"))
 	}
 }
 func (w *worker) handleActivityCallback(in incoming) bool {

@@ -64,8 +64,9 @@ func (w *worker) probeResearchSettlement() {
 		cancel:    cancel,
 	}
 	w.research.settlement.probe = probe
-	git := w.b.cfg.StatusBar.Has("final", "git")
-	quota := w.b.cfg.StatusBar.Has("final", "quota")
+	bar := w.statusBar()
+	git := bar.Has("final", "git")
+	quota := bar.Has("final", "quota")
 	var environment []string
 	if git {
 		environment = omp.ChildEnv(w.b.cfg.OMPEnvironment)

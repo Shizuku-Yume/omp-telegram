@@ -25,10 +25,10 @@ type activityPage struct {
 	Rows [][]telegram.Button `json:"rows"`
 }
 
-func (w *worker) activity(action, id string) (activityPage, error) {
-	ctx, cancel := context.WithTimeout(w.ctx, 3*time.Second)
+func (b *Bridge) readActivity(parent context.Context, action, id string) (activityPage, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, w.b.cfg.ActivityCommand, action, id)
+	cmd := exec.CommandContext(ctx, b.cfg.ActivityCommand, action, id)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + os.Getenv("HOME"), "PYTHONDONTWRITEBYTECODE=1"}
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
@@ -58,7 +58,7 @@ func (w *worker) activity(action, id string) (activityPage, error) {
 }
 func (w *worker) showActivity(action, id string) {
 	b := w.b
-	p, err := w.activity(action, id)
+	p, err := b.readActivity(w.ctx, action, id)
 	if err != nil {
 		w.say(b.local("Activity is busy. Try again later.", "巡检处理中或未连接。请稍后重试。"))
 		return

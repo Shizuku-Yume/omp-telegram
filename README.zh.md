@@ -191,7 +191,8 @@ allowed_chats = [123456789]
 - 直接聊天即可. Agent 可以用表情回应当前消息, 用空行把简短回复分成几条, 也可以在配置后发送语音或贴纸. 空闲时, bot 可将连续发来的最多 6 条短消息合并为一次提问.
 - 默认对话保留原会话绑定, 需要时用 `/new` 或 `/resume`. 在 ID 非零的新私聊话题中, 首条普通文字或附件会自动在 `storage.workspace_root` 创建会话, 保留话题名. 如需其他工作目录, 先发 `/new <path>`. 已关闭的会话不会自动重开.
 - 各话题的队列和会话相互独立. 在 `[worker]` 下单独设置 `max_workers`, 限制同时连接的 OMP 进程数. 不同话题仍可共用同一工作目录中的文件.
-- 任务运行时, 普通文字作为 steer 指导当前任务. 要单独排队, 发 `/followup <message>`, 或发 `/followup` 后直接回复 bot 的 ForceReply 提示. 停止当前 Telegram 草稿会中断该任务并保留队列, `/stop` 还会清空队列. `/panel` 是可选管理入口.
+- 任务运行时, 普通文字指导当前任务. 要单独排队, 在面板中追加任务或发送 `/followup <message>`. 停止 Telegram 当前草稿会保留队列, 面板内的停止操作或 `/stop` 还会清空队列.
+- 配置 `panel_url` 后, 左下角直接打开面板, 不再显示命令列表. Telegram 不会传入当前话题, 请先选好操作对象. 切换模型, 思考等级和显示设置, 查看状态, 切换会话, 管理任务和提醒, 查看后台活动都在面板里完成, 不往聊天发送菜单. 显示设置跨话题生效, 重启后保留. 仍可手输命令, `/panel` 可获取备用入口.
 - `summary` 和 `verbose` 自动显示草稿, 无需手动开启进度. `typing-only` 仅保留输入提示, `off` 两者都关闭. 见[进度界面](#进度界面).
 
 以下 `[telegram]` 选项默认为空, 仅在开启个人聊天后可配置. 可执行程序须可信且使用绝对路径.
@@ -200,7 +201,7 @@ allowed_chats = [123456789]
 | --- | --- |
 | `sticker_dir` | 存放静态 `.webp` 贴纸的已有目录, 使用绝对路径. Agent 可列出贴纸并按名称发送. |
 | `speech_command` | 单独发送一条语音 (最多 120 秒且不超过 8 MB). 随附程序在你的服务器上转写, 转录文本会发给模型. Agent 每条语音最多可朗读 500 字. |
-| `panel_url` | 通过 HTTPS 托管 [index.html](contrib/panel/index.html), URL 不带凭据, 查询参数或片段. 发送 `/panel` 后仅从私聊回复键盘打开. 面板只向 bot 发送固定动作, 无需自建后端. |
+| `panel_url` | 用可信 HTTPS 地址托管 [index.html](contrib/panel/index.html), 如 `https://example.org/shortcuts/`, 不带凭据, 查询参数或片段. 将同目录 `/shortcuts/api` 反向代理至 Bridge 所在主机的 `http://127.0.0.1:18936/api`. 保留 `Origin` 和 `Authorization`, 不记录鉴权头, 禁用缓存. 请在 Telegram 内打开, 30 分钟后重新打开以续期. |
 | `activity_command` | 自备可执行程序处理 `/activity` 和 `/reminders`. 程序接收 `action` 和 `id` 两个参数, 须在 3 秒内返回含 `text` 和可选 `rows` 的 JSON. 见[程序接口](doc/architecture.zh.md#个人聊天). |
 
 随附的中文小雅语音模型的训练数据**仅限非商用**. 在 Ubuntu ARM64 上安装 `python3.12-venv` 和 `ffmpeg` 后, 用服务账号运行 `contrib/speech/install /absolute/path/to/new-directory`. 请指定尚不存在, 可写且不含逗号的路径. 将安装程序输出的可执行文件路径填入 `speech_command`, 再重启 Bridge.

@@ -855,7 +855,7 @@ func (w *worker) sub2apiUsageFinished(result sub2apiUsageResult, now time.Time) 
 
 func (w *worker) publishSub2apiQuota(now time.Time) {
 	s := &w.sub2api
-	if w.b.cfg.StatusBar.Has("final", "quota") && s.target != 0 && w.providerUsage.target == s.target && w.providerUsage.targetProvider == s.provider {
+	if w.statusBar().Has("final", "quota") && s.target != 0 && w.providerUsage.target == s.target && w.providerUsage.targetProvider == s.provider {
 		fields := w.providerUsage.baseFields
 		fields.quota = w.sub2apiUsageText(s.provider)
 		header := telegram.RefreshHeader(w.providerUsage.traceHeader, w.renderStatusBar("final", fields))

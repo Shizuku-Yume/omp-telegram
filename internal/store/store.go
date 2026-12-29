@@ -542,7 +542,7 @@ DROP INDEX IF EXISTS idx_final_actions_consumed;`); e != nil {
 		return e
 	}
 	if _, e = tx.Exec(`UPDATE inbox SET state='uncertain',updated_at=? WHERE state='submitted';
- UPDATE inbox SET state='cancelled',updated_at=? WHERE state='pending' AND EXISTS(SELECT 1 FROM final_actions WHERE consumed=1 AND consumed_by=inbox.id);
+ UPDATE inbox SET state='cancelled',updated_at=? WHERE state='pending' AND (id<0 OR EXISTS(SELECT 1 FROM final_actions WHERE consumed=1 AND consumed_by=inbox.id));
  UPDATE outbox SET state='uncertain',updated_at=? WHERE state='sending';
  UPDATE outbox SET actions_pending=0 WHERE actions_pending=2;
  UPDATE topic_name_reservations SET active=0 WHERE active=1;`, now, now, now); e != nil {
@@ -870,6 +870,9 @@ func (s *Store) CheckBot(id int64) error {
 	return e
 }
 func (s *Store) Accept(id int64, raw []byte) error {
+	if id < 0 {
+		return errors.New("negative Telegram update ID")
+	}
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return e
@@ -887,6 +890,9 @@ func (s *Store) Accept(id int64, raw []byte) error {
 
 // AcceptIgnored durably records an unauthorized update without retaining its payload.
 func (s *Store) AcceptIgnored(id int64) error {
+	if id < 0 {
+		return errors.New("negative Telegram update ID")
+	}
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return e
@@ -912,7 +918,7 @@ func (s *Store) PendingAfter(afterID, throughID int64, limit int) ([]Input, erro
 	if limit <= 0 {
 		return nil, errors.New("pending input limit must be positive")
 	}
-	rows, err := s.DB.Query("SELECT id,raw FROM inbox WHERE state='pending' AND id>? AND id<=? ORDER BY id LIMIT ?", afterID, throughID, limit)
+	rows, err := s.DB.Query("SELECT id,raw FROM inbox WHERE state='pending' AND id>? AND id<=? ORDER BY id LIMIT ?", max(afterID, -1), throughID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -2468,7 +2474,7 @@ WHERE id=? AND header_editable=1 AND state='done' AND actions_pending=2`, header
 // SetProgressMessage registers a newly created temporary message, never an edit callback.
 // Multiple previews for one inbox remain associated until each deletion is acknowledged.
 func (s *Store) SetProgressMessage(inboxID, chatID, messageID int64) error {
-	if inboxID <= 0 || chatID == 0 || messageID <= 0 {
+	if inboxID == 0 || chatID == 0 || messageID <= 0 {
 		return errors.New("invalid progress message identity")
 	}
 	result, err := s.DB.Exec(`INSERT INTO progress_messages(inbox_id,chat,message_id)

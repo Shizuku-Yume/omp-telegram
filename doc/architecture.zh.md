@@ -166,7 +166,9 @@ Linux 上通过 [`startProcess`](../internal/omp/process_linux.go) 启动的原�
 
 [`telegram_social`](../internal/bridge/social.go) 提供表情回应和已配置的语音及贴纸动作. 成功结束的轮次若已确认送达表情、语音或贴纸, 则无需补发文字. 列出贴纸不算回复. Worker 指定目标 chat 和当前消息 ID, 再次校验动作, 按 client 和 generation 隔离异步结果. `speech_command transcribe FILE` 从 stdout 返回转录文本供模型使用. `speech_command speak` 从 stdin 读取文字, 向 stdout 写入供 Telegram 发送的 Ogg Opus 音频. 送达状态不明时不自动重试.
 
-[回复键盘](../internal/telegram/panel.go) 打开静态 Mini App. `WebAppData` 不可信. 仅接受 owner 在普通私聊单独发送的 `activity`, `reminders`, `model`, `thinking`, `status` 或 `queue`, 交给已有 slash 命令处理, 忽略其他内容. 原始数据不得传给模型或子进程.
+启用 `panel_url` 后, [个人菜单](../internal/telegram/panel.go) 替代命令发布, 清空默认和私聊命令列表. 手输 `/panel` 可获得内联 Web App 备用入口. 忽略旧键盘数据. [本机接口](../internal/bridge/panel_http.go) 接受同源 JSON POST 和 `Authorization: tma <initData>`. 分发前验证 Telegram HMAC, 时间 (30 分钟有效, 最多允许快 30 秒) 和唯一 owner, 不从请求体接收 chat 或 user ID. 写操作 ID 在内存去重 30 分钟, 即使重启也不能自动重试未确认的操作.
+
+[面板路由](../internal/bridge/panel.go) 默认选中 thread 0. Actor 在写操作前核对目标绑定的 generation. 仅明确追加的任务文字进入提示队列. 模型和会话操作结果直接返回面板. 活动和提醒通过 actor 之外的适配器处理. 显示偏好保存在跨话题的 `panel-display.json` 中. 实时进度和最终折叠详情可独立开关. 面板模式不展示 verbose 原始参数和结果.
 
 Bridge 直接执行 [`activity_command`](../internal/bridge/activity.go), 传入 `action` 和 `id` 两个参数. 初始动作 `activity` 和 `reminders` 的 ID 为空字符串. 环境仅含 `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin` 和 `PYTHONDONTWRITEBYTECODE=1`. 外部程序负责提醒状态, 过期和去重, 须在 3 秒内成功退出并向 stdout 输出最多 32 KiB 的 JSON, 例如:
 

@@ -18,7 +18,7 @@ func (w *worker) personalInput(m *telegram.Message) bool {
 		m.Chat.Type == "private" && m.Chat.ID == w.key.chat && m.MessageThreadID == w.key.thread
 }
 func (w *worker) progressHidden() bool {
-	return w.b.cfg.ProgressMessagesDisabled()
+	return !w.displaySettings().Progress
 }
 func (b *Bridge) local(en, zh string) string {
 	if b.language() == i18n.Chinese {
@@ -29,9 +29,6 @@ func (b *Bridge) local(en, zh string) string {
 
 func (b *Bridge) personalMenu(commands []telegram.BotCommand) []telegram.BotCommand {
 	var menu []telegram.BotCommand
-	if b.cfg.PanelURL != "" {
-		menu = append(menu, telegram.BotCommand{Command: "panel", Description: b.local("Open shortcuts", "打开快捷面板")})
-	}
 	for _, name := range []string{"model", "thinking", "stop", "followup", "new", "resume", "status"} {
 		for _, item := range commands {
 			if item.Command == name {
@@ -54,8 +51,8 @@ func (w *worker) handlePersonal(in incoming, cmd string) bool {
 		}
 		ctx, cancel := context.WithTimeout(w.ctx, 6*time.Second)
 		defer cancel()
-		if err := b.tg.SendPanel(ctx, w.key.chat, w.key.thread, b.cfg.PanelURL, b.local("Choose an action with the keyboard below.", "点下方键盘打开快捷面板。"), b.local("Shortcuts", "快捷面板")); err != nil {
-			w.say(b.local("Cannot open shortcuts. Use the bot command menu.", "面板暂不可用，请使用命令菜单。"))
+		if err := b.tg.SendPanel(ctx, w.key.chat, w.key.thread, b.cfg.PanelURL, b.local("You can also open this from the chat menu.", "也可以直接点左下角的面板。"), b.local("Open panel", "打开面板")); err != nil {
+			w.say(b.local("Panel unavailable.", "面板暂不可用。"))
 		}
 	case "/activity", "/reminders":
 		if b.cfg.ActivityCommand == "" {
@@ -69,22 +66,5 @@ func (w *worker) handlePersonal(in incoming, cmd string) bool {
 		return false
 	}
 	w.mark(in.id, store.InboxDone)
-	return true
-}
-
-// WebAppData is untrusted. Never turn it into a prompt, argv, or an arbitrary command.
-func (w *worker) handlePanelData(in incoming) bool {
-	m := in.msg
-	if m.WebAppData == nil {
-		return false
-	}
-	if w.personalInput(m) && w.b.cfg.PanelURL != "" && !m.HasAttachment() && m.Text == "" && m.Caption == "" {
-		switch action := m.WebAppData.Data; action {
-		case "activity", "reminders", "model", "thinking", "status", "queue":
-			w.handleSlash(in, "/"+action)
-			return true
-		}
-	}
-	w.mark(in.id, "ignored")
 	return true
 }

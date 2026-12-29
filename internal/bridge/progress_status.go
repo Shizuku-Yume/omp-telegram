@@ -91,7 +91,7 @@ func (w *worker) progressStatusFields() compactStatusFields {
 }
 
 func (w *worker) progressNativeStatus() string {
-	return renderCompactFields(w.b.cfg.StatusBar.Fields("progress"), w.progressStatusFields())
+	return renderCompactFields(w.statusBar().Fields("progress"), w.progressStatusFields())
 }
 
 // Assistant headers share this bounded sampler even when progress UI is disabled.
@@ -123,7 +123,8 @@ func (w *worker) refreshProgressNative(now time.Time) {
 		result := progressNativeResult{request: request}
 		raw, err := client.Call(ctx, "get_state", nil)
 		result.valid = err == nil && json.Unmarshal(raw, &result.state) == nil
-		quota := w.b.cfg.StatusBar.Has("intermediate", "quota") || !w.progressHidden() && w.b.cfg.StatusBar.Has("progress", "quota")
+		bar := w.statusBar()
+		quota := bar.Has("intermediate", "quota") || !w.progressHidden() && bar.Has("progress", "quota")
 		if quota && result.valid && result.state.SessionID == request.sessionID {
 			result.account = w.readProviderUsageScope(ctx, client, result.state)
 		}

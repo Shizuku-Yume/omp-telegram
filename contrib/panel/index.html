@@ -4,42 +4,469 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
-<title>快捷面板</title>
+<title>控制面板</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{color-scheme:light dark;--page:var(--tg-theme-secondary-bg-color,light-dark(#eef3f0,#171b20));--paper:var(--tg-theme-bg-color,light-dark(white,#22282d));--ink:var(--tg-theme-text-color,light-dark(#17261f,#f1f4f3));--sub:color-mix(in srgb,var(--ink) 69%,var(--paper));--accent:light-dark(#16654c,#a5dec1)}
-*{box-sizing:border-box}body{background:var(--page);color:var(--ink);font:15px/1.45 system-ui,sans-serif;margin:0}main{max-width:510px;margin:auto;padding:16px 16px calc(18px + env(safe-area-inset-bottom))}h1{font-size:24px;font-weight:650;margin:0 0 16px}h2{font-size:13px;font-weight:500;margin:19px 10px 7px;color:var(--sub)}section{background:var(--paper);border-radius:18px;overflow:hidden}button{display:flex;align-items:center;justify-content:space-between;width:100%;text-align:left;min-height:49px;gap:10px;padding:11px 16px;background:none;border:0;color:inherit;font:inherit;font-weight:550;cursor:pointer}button+button{border-top:1px solid color-mix(in srgb,var(--ink) 8%,transparent)}button:after{content:'›';color:var(--sub);font-size:19px}button:active,button:hover{background:color-mix(in srgb,var(--accent) 11%,transparent)}button:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}footer{font-size:12px;color:var(--sub);text-align:center;padding:16px 6px 0}footer:empty{display:none}
+:root {
+  color-scheme: light dark;
+  --page: var(--tg-theme-secondary-bg-color,light-dark(#f0f2f6,#141518));
+  --card: var(--tg-theme-section-bg-color,var(--tg-theme-bg-color,light-dark(#fff,#212328)));
+  --ink: var(--tg-theme-text-color,light-dark(#17202d,#f4f5f7));
+  --accent: var(--tg-theme-link-color,light-dark(#1677cb,#70bcff));
+  --fill: var(--tg-theme-button-color,#2085d6);
+  --on-fill: var(--tg-theme-button-text-color,white);
+  --danger: var(--tg-theme-destructive-text-color,light-dark(#c63634,#ff7774));
+  --muted: color-mix(in srgb,var(--ink) 62%,var(--card));
+  --line: color-mix(in srgb,var(--ink) 10%,var(--card));
+  --tint: color-mix(in srgb,var(--accent) 10%,var(--card));
+  --top: calc(var(--tg-safe-area-inset-top,env(safe-area-inset-top)) + var(--tg-content-safe-area-inset-top,0px));
+  --bottom: calc(var(--tg-safe-area-inset-bottom,env(safe-area-inset-bottom)) + var(--tg-content-safe-area-inset-bottom,0px));
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
+body { margin: 0; font: 16px/1.45 system-ui,sans-serif; background: var(--page); color: var(--ink); overflow-wrap: anywhere }
+main { max-width: 560px; margin: auto; padding: 0 max(14px,var(--tg-safe-area-inset-right,env(safe-area-inset-right))) calc(24px + var(--bottom)) max(14px,var(--tg-safe-area-inset-left,env(safe-area-inset-left))) }
+header { position: sticky; z-index: 1; top: 0; background: var(--page); padding: calc(7px + var(--top)) 0 8px }
+.bar,.row,.actions,.topic,.primary,.danger { display: flex; gap: 11px; align-items: center }
+h1,h2,p,fieldset { margin: 0; padding: 0 }
+h1 { flex: 1; font-size: 22px; line-height: 1.25; letter-spacing: .01em }
+h2,.note,#scope { color: var(--muted); font-size: 13px; font-weight: 500; margin: 19px 12px 7px }
+#scope { margin: 0 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.note { margin-top: 8px }
+section,dialog { background: var(--card); border-radius: 17px; overflow: hidden }
+section + section { margin-top: 12px }
+fieldset { min-width: 0; border: none }
+button,select,input,textarea { font: inherit; color: inherit; border: 0; background: none; min-width: 0 }
+button,select { cursor: pointer; min-height: 46px; padding: 0; touch-action: manipulation }
+button:active:not(:disabled) { filter: brightness(.86); background-color: var(--line) }
+button:disabled,select:disabled { cursor: default }
+:focus-visible,.topic:focus-within { outline: 2px solid var(--accent); outline-offset: -2px }
+svg { width: 21px; height: 21px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+.icon { width: 46px; display: grid; place-items: center; border-radius: 50%; color: var(--accent) }
+#back { margin-left: -12px; margin-right: -6px }
+#refresh { margin-right: -10px }
+[aria-busy=true] #refresh svg { animation: spin 1s linear infinite }
+@keyframes spin { to { transform: rotate(360deg) } }
+.row,.topic { width: 100%; padding: 13px 15px; min-height: 55px; text-align: left }
+.row + .row { border-top: 1px solid var(--line) }
+.row > svg:last-child,.topic > svg { width: 17px; color: var(--muted) }
+.row.current,.row.current svg,.row[role=switch][aria-checked=true] svg { color: var(--accent) }
+.current { background: var(--tint) }
+.badge { display: grid; place-items: center; background: var(--tint); color: var(--accent); width: 32px; height: 32px; border-radius: 10px; flex: none }
+.copy { flex: 1; min-width: 0; font-weight: 500 }
+small,.value { color: var(--muted); font-size: 14px; font-weight: 400 }
+small { display: block; margin-top: 3px }
+.value { max-width: 45%; text-align: right }
+.topic { position: relative; padding-block: 16px; font-weight: 600; font-size: 18px }
+.topic .badge { width: 42px; height: 42px; color: var(--on-fill); background: var(--fill); border-radius: 14px }
+.topic select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0 }
+.topic + .row { border-top: 1px solid var(--line) }
+.state { color: var(--accent); font-size: 13px; background: var(--tint); border-radius: 20px; padding: 4px 10px; flex: none }
+.text { padding: 15px; white-space: pre-wrap; line-height: 1.6 }
+.text + .text { border-top: 1px solid var(--line) }
+.primary,.danger,.actions button { justify-content: center; font-weight: 550; border-radius: 13px; padding: 10px; width: 100% }
+.primary { background: var(--fill); color: var(--on-fill) }
+.primary:disabled { opacity: .55 }
+.danger { color: var(--danger); background: var(--card); margin-top: 15px }
+.actions { gap: 7px; padding: 0 12px 12px }
+.actions button { flex: 1 1 auto; width: auto; padding: 9px 6px; font-size: 14px; background: var(--tint); color: var(--accent) }
+.actions button.remove { background: color-mix(in srgb,var(--danger) 9%,var(--card)); color: var(--danger) }
+.actions.pager { padding: 12px 0 }
+.switch { width: 44px; border-radius: 16px; padding: 3px; background: var(--line); flex: none }
+.switch::after { content: ''; display: block; width: 22px; height: 22px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003 }
+[aria-checked=true] .switch { background: var(--fill) }
+[aria-checked=true] .switch::after { margin-left: auto }
+input,textarea { width: 100%; border-radius: 13px; background: var(--card); padding: 12px 14px; margin-bottom: 10px }
+textarea { resize: vertical; min-height: 100px; display: block }
+#notice:not(:empty) { font-size: 14px; padding: 10px 13px; border-radius: 12px; margin: 6px 0; background: var(--tint); color: var(--accent) }
+#notice.error { color: var(--danger); background: var(--card) }
+dialog { border: 0; width: min(340px,90%); padding: 20px; color: var(--ink) }
+dialog::backdrop { background: #0006 }
+dialog p { margin: 8px 0 20px; font-size: 15px; max-height: 40vh; overflow: auto; white-space: pre-wrap }
+dialog .actions { padding: 0 }
+[hidden] { display: none !important }
 </style>
 </head>
 <body>
 <main>
-<h1>快捷面板</h1>
-<h2>日程与任务</h2>
-<section>
-<button data-action="reminders">我的提醒</button>
-<button data-action="activity">后台活动</button>
-<button data-action="queue">任务队列</button>
-</section>
-<h2>会话</h2>
-<section>
-<button data-action="model">切换模型</button>
-<button data-action="thinking">思考等级</button>
-<button data-action="status">会话状态</button>
-</section>
-<footer role="status"></footer>
+  <header>
+    <div class="bar">
+      <button class="icon" id="back" aria-label="返回" hidden></button>
+      <h1>控制面板</h1>
+      <button class="icon" id="refresh" aria-label="刷新"></button>
+    </div>
+    <div id="scope" hidden></div>
+    <div id="notice" role="status" aria-live="polite"></div>
+  </header>
+  <fieldset id="content" aria-label="面板内容"></fieldset>
 </main>
+<dialog aria-labelledby="question">
+  <strong id="question"></strong>
+  <p></p>
+  <div class="actions"><button id="cancel">返回</button><button id="confirm"></button></div>
+</dialog>
 <script>
+'use strict';
 const app = window.Telegram?.WebApp;
-const footer = document.querySelector('footer');
-if (!app || app.platform === 'unknown') {
-  footer.textContent = '请在 Telegram 私聊发送 /panel，并从键盘打开。';
-  document.querySelectorAll('button').forEach(button => button.disabled = true);
-} else {
-  app.ready(); app.expand();
-  document.querySelector('main').addEventListener('click', event => {
-    const button = event.target.closest('button[data-action]');
-    if (button) app.sendData(button.dataset.action);
+const $ = selector => document.querySelector(selector);
+const content = $('#content'), notice = $('#notice'), back = $('#back'), refresh = $('#refresh');
+const dialog = $('dialog');
+const titles = {home:'控制面板', sessions:'会话管理', queue:'任务队列', models:'切换模型', thinking:'思考等级', status:'会话状态', display:'显示设置', reminders:'我的提醒', activity:'后台活动'};
+const paths = {
+  back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7', check: 'M4 12l5 5L20 6',
+  refresh: 'M20 10a8 8 0 1 0-1 7 M20 4v6h-6', plus: 'M12 5v14M5 12h14',
+  topic: 'M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-9l-6 4v-4a2 2 0 0 1-2-2V7a3 3 0 0 1 3-3ZM7 9h9M7 13h6',
+  sessions: 'M4 10a8 8 0 1 1 1 7M4 4v6h6M12 8v5l3 2',
+  queue: 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11',
+  models: 'M12 2l9 5v10l-9 5-9-5V7l9-5ZM3 7l9 5 9-5M12 12v10',
+  thinking: 'M9 17c0-3-4-4-4-8a7 7 0 1 1 14 0c0 4-4 5-4 8H9ZM10 21h4',
+  status: 'M3 12a9 9 0 1 0 18 0 9 9 0 1 0-18 0M12 11v5M12 7.5v.2',
+  display: 'M3 7h4m4 0h10M3 17h10m4 0h4M7 7a2 2 0 1 0 4 0 2 2 0 1 0-4 0M13 17a2 2 0 1 0 4 0 2 2 0 1 0-4 0',
+  reminders: 'M4 17c4-4-1-13 8-13s4 9 8 13H4ZM10 20q2 3 4 0M12 2v2',
+  activity: 'M2 12h5l3-9 4 18 3-9h5'
+};
+function el(tag, cls, ...children) {
+  const node = document.createElement(tag);
+  node.className = cls;
+  node.append(...children);
+  return node;
+}
+function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg'), path = document.createElementNS(ns, 'path');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  path.setAttribute('d', paths[name]);
+  svg.append(path);
+  return svg;
+}
+function button(cls, click, ...children) {
+  const node = el('button', cls, ...children);
+  node.onclick = click;
+  return node;
+}
+function copy(label, detail) {
+  const node = el('span', 'copy', label);
+  if (detail) node.append(el('small', '', detail));
+  return node;
+}
+const card = (...items) => el('section', '', ...items);
+const text = value => el('p', 'text', value);
+const heading = title => el('h2', '', title);
+const note = value => el('p', 'note', value);
+const badge = name => el('span', 'badge', icon(name));
+let home, page = 'home', reminderPage = '', draft = '', pending = false;
+function topics() {
+  return [{id:0, name:'主会话'}, ...(home.topics || []).filter(t => t.id !== 0).map(t => ({
+    id:t.id, name:!t.name || t.name === `话题 ${t.id}` ? `话题 #${t.id}` : `${t.name} · #${t.id}`
+  }))];
+}
+function topicName() {
+  return topics().find(t => t.id === home.thread)?.name || `话题 #${home.thread}`;
+}
+function scope() {
+  if (page === 'display') return '适用于所有私聊话题';
+  if (page === 'reminders' || page === 'activity') return '全部话题';
+  return topicName();
+}
+function header() {
+  $('h1').textContent = titles[page];
+  back.hidden = page === 'home';
+  $('#scope').hidden = back.hidden;
+  $('#scope').textContent = scope();
+  if (back.hidden) app.BackButton?.hide(); else app.BackButton?.show();
+}
+function inform(message, error = false) {
+  notice.className = error ? 'error' : '';
+  notice.textContent = message;
+}
+function denied(message) {
+  content.replaceChildren();
+  back.hidden = refresh.hidden = $('#scope').hidden = true;
+  app?.BackButton?.hide();
+  $('h1').textContent = titles.home;
+  inform(message + ' 请从 Telegram 私聊菜单重新打开面板.', true);
+}
+class PanelError extends Error {}
+async function api(action, value = '', change = false, thread = home?.thread ?? 0) {
+  const body = {action, thread, generation:home?.generation ?? 0, value};
+  if (change) body.requestId = crypto.randomUUID();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 50000);
+  try {
+    const response = await fetch('./api', {
+      method:'POST', credentials:'omit', cache:'no-store', redirect:'error', signal:controller.signal,
+      headers:{'Authorization':'tma ' + app.initData, 'Content-Type':'application/json'},
+      body:JSON.stringify(body)
+    });
+    if (response.status === 401 || response.status === 403) {
+      denied(response.status === 401 ? '登录已失效.' : '仅限所有者使用.');
+      throw new PanelError('');
+    }
+    const result = await response.json();
+    if (result.error) throw new PanelError(result.error);
+    if (!response.ok || !('data' in result)) throw new Error();
+    return result.data;
+  } finally { clearTimeout(timer); }
+}
+async function run(work, change = false) {
+  if (pending) return;
+  pending = content.disabled = back.disabled = refresh.disabled = true;
+  $('main').setAttribute('aria-busy', 'true');
+  inform(change ? '正在提交…' : '正在加载…');
+  try {
+    const message = await work();
+    inform(message || '');
+  } catch (error) {
+    if (!refresh.hidden) inform(error instanceof PanelError ? error.message : change ? '未能确认结果. 请刷新核对后再操作.' : '加载失败. 请检查网络并刷新.', true);
+  } finally {
+    pending = content.disabled = back.disabled = refresh.disabled = false;
+    $('main').setAttribute('aria-busy', 'false');
+  }
+}
+function confirmAction(title, detail, label, action, destructive = false) {
+  $('#question').textContent = title;
+  $('dialog p').textContent = scope() + '\n' + detail;
+  $('#confirm').textContent = label;
+  $('#confirm').className = destructive ? 'remove' : '';
+  $('#confirm').onclick = () => { dialog.close(); action(); };
+  dialog.showModal();
+}
+async function load(target, thread = home?.thread ?? 0) {
+  const current = await api('home', '', false, thread);
+  if (home?.thread !== current.thread || home?.generation !== current.generation || target !== 'queue') draft = '';
+  if (target !== 'reminders') reminderPage = '';
+  home = current;
+  page = target;
+  content.replaceChildren();
+  header();
+  window.scrollTo(0, 0);
+  if (page === 'home') return renderHome();
+  if (page === 'display') return renderDisplay();
+  const data = await api(page === 'thinking' ? 'models' : page, reminderPage);
+  switch (page) {
+    case 'models': case 'thinking': renderModels(data); break;
+    case 'status': content.append(card(text(data.status || '暂无状态'))); break;
+    case 'sessions': renderSessions(data || []); break;
+    case 'queue': renderQueue(data); break;
+    case 'reminders': renderReminders(data); break;
+    case 'activity': content.append(card(text(data.text || '暂无后台活动'))); break;
+  }
+}
+const openPage = target => run(() => load(target));
+function link(target, value = '') {
+  const row = button('row', () => openPage(target), badge(target), copy(titles[target]));
+  if (value) row.append(el('span', 'value', value));
+  row.append(icon('next'));
+  return row;
+}
+function renderHome() {
+  const select = el('select', '');
+  select.setAttribute('aria-label', '选择话题');
+  for (const t of topics()) select.add(new Option(t.name, t.id, false, t.id === home.thread));
+  select.onchange = () => {
+    const thread = Number(select.value);
+    select.value = home.thread;
+    run(() => load('home', thread));
+  };
+  const topic = el('div', 'topic', badge('topic'), copy(topicName()), icon('down'), select);
+  const state = home.busy ? '执行中' : home.running ? '空闲' : '未启动';
+  const session = button('row', () => openPage('sessions'), copy('会话管理', home.session === topicName() ? '' : home.session), el('span', 'state', state), icon('next'));
+  content.append(card(topic, session), heading('会话'), card(link('models'), link('thinking'), link('status')),
+    heading('任务与日程'), card(link('queue', home.queued ? `${home.queued} 项等待` : '无等待'), link('reminders'), link('activity')),
+    heading('偏好'), card(link('display', '全部话题')));
+}
+function renderDisplay() {
+  const group = card();
+  const labels = {progress:'实时任务进度', thinking:'公开思考摘要', todo:'待办列表', details:'回复中的折叠详情', status:'状态栏'};
+  for (const [key, label] of Object.entries(labels)) {
+    const toggle = button('row', () => run(async () => {
+      home.display = await api('display', JSON.stringify({...home.display, [key]:!home.display[key]}), true);
+      renderDisplay();
+      return '显示设置已保存';
+    }, true), copy(label), el('span', 'switch'));
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', home.display[key]);
+    group.append(toggle);
+  }
+  content.replaceChildren(group);
+}
+function choice(label, detail, selected, choose) {
+  const row = button('row', choose, copy(label, detail));
+  if (selected) {
+    row.classList.add('current');
+    row.setAttribute('aria-current', 'true');
+    row.disabled = true;
+    row.append(icon('check'));
+  }
+  return row;
+}
+function modelName(id, label) {
+  return (label || id).replace(/^[^/\s]+\//, '').replace(/[-_]([a-z])/gi, ' $1')
+    .replace(/^gpt\b/i, 'GPT').replace(/^deepseek\b/i, 'DeepSeek').replace(/^claude\b/i, 'Claude');
+}
+function levelName(level) {
+  const labels = {off:'关闭', minimal:'最低', low:'低', medium:'中', high:'高', xhigh:'极高', max:'最高', auto:'自动', persistent:'持续'};
+  return Object.hasOwn(labels, level) ? labels[level] : level;
+}
+function renderModels(data) {
+  const thinking = page === 'thinking';
+  const models = data.models || [], levels = data.levels || [];
+  const name = data.model ? modelName(data.model, models.find(m => m.id === data.model)?.label) : '未知模型';
+  const level = data.thinking ? levelName(data.thinking) : '未设置';
+  content.replaceChildren(card(el('div', 'row', badge('models'), copy(name), el('span', 'state', '思考 · ' + level))));
+  function update(value) {
+    run(async () => {
+      const result = await api(thinking ? 'thinking' : 'model', value, true);
+      renderModels({...data, ...result});
+      window.scrollTo(0, 0);
+      return thinking ? '思考等级已更新' : '模型已更新';
+    }, true);
+  }
+  const list = card();
+  if (thinking) {
+    content.append(heading('选择思考等级'));
+    for (const key of levels) list.append(choice(levelName(key), '', key === data.thinking, () => update(key)));
+    if (!levels.length) list.append(text('当前模型不支持调整思考等级.'));
+  } else {
+    content.append(heading('可用模型'));
+    const names = models.map(m => modelName(m.id, m.label));
+    const counts = new Map();
+    for (const title of names) counts.set(title, (counts.get(title) || 0) + 1);
+    models.forEach(({id}, i) => {
+      const row = choice(names[i], counts.get(names[i]) > 1 ? id : '', id === data.model, () => update(id));
+      row.dataset.search = `${names[i]} ${id}`.toLowerCase();
+      list.append(row);
+    });
+    if (!models.length) list.append(text('暂无可用模型'));
+    if (models.length > 8) {
+      const search = el('input', '');
+      search.type = 'search';
+      search.placeholder = '搜索模型或提供商';
+      const empty = note('没有匹配的模型');
+      empty.hidden = true;
+      search.oninput = () => {
+        const key = search.value.trim().toLowerCase();
+        let found = false;
+        for (const item of list.children) {
+          item.hidden = !item.dataset.search.includes(key);
+          if (!item.hidden) found = true;
+        }
+        empty.hidden = found;
+      };
+      content.append(search, empty);
+    }
+  }
+  content.append(list);
+}
+function sessionChange(action, value) {
+  run(async () => {
+    const result = await api(action, value, true);
+    draft = '';
+    content.replaceChildren();
+    await load(action === 'new' || action === 'resume' ? 'home' : 'queue');
+    return result.message;
+  }, true);
+}
+function renderSessions(sessions) {
+  content.append(button('primary', () => confirmAction('新建会话?', '将切换到空白会话, 保留原有历史.', '新建', () => sessionChange('new')), icon('plus'), '新建会话'));
+  const list = card();
+  for (const s of sessions) {
+    const label = s.name || '未命名会话';
+    list.append(choice(label, s.current ? '当前会话' : '', s.current, () => confirmAction('切换会话?', label, '切换', () => sessionChange('resume', s.id))));
+  }
+  if (!sessions.length) list.append(text('暂无可恢复的会话'));
+  content.append(heading('历史会话'), list);
+}
+function renderQueue(data) {
+  const items = data.items || [];
+  content.append(heading('当前任务'), card(text(data.active || (home.busy ? '任务执行中' : '当前没有运行中的任务'))));
+  if (items.length) content.append(heading(`等待中 · ${items.length}`), card(...items.map((item, i) => text(`${i + 1}. ${item}`))));
+  const input = el('textarea', '');
+  input.placeholder = '输入后续任务';
+  input.value = draft;
+  const add = button('primary', () => sessionChange('followup', draft.trim()), icon('plus'), '加入队列');
+  input.oninput = () => { draft = input.value; add.disabled = !draft.trim(); };
+  input.oninput();
+  content.append(heading('后续任务'), input, add);
+  if (home.busy || data.active || items.length || home.queued) {
+    content.append(button('danger', () => confirmAction('停止并清空队列?', '当前任务将被中断, 等待中的任务也会移除.', '停止并清空', () => sessionChange('stop'), true), '停止并清空队列'));
+  }
+}
+function reminderButtons(row, detail, stripNumber) {
+  const buttons = el('div', 'actions');
+  for (const {text:label, callback_data:value} of row) {
+    const match = /^pa:(done|later|cancel|list):.+$/.exec(value);
+    if (!match) continue;
+    const action = match[1];
+    const name = stripNumber ? label.replace(/^\d+\s*·\s*/, '') : label;
+    if (action === 'list') {
+      buttons.classList.add('pager');
+      buttons.append(button('', () => run(async () => {
+        const data = await api('reminders', value);
+        reminderPage = value;
+        renderReminders(data);
+        window.scrollTo(0, 0);
+      }), name));
+      continue;
+    }
+    const change = () => run(async () => {
+      const result = await api('reminders', value, true);
+      reminderPage = '';
+      content.replaceChildren(card(text(result.text)));
+      renderReminders(await api('reminders'));
+      return result.text;
+    }, true);
+    buttons.append(button(action === 'cancel' ? 'remove' : '', () => {
+      if (action === 'later') change();
+      else confirmAction(action === 'cancel' ? '取消提醒?' : '标为完成?', detail, name, change, action === 'cancel');
+    }, name));
+  }
+  return buttons;
+}
+function renderReminders(data) {
+  const body = data.text || '暂无提醒';
+  const rows = data.rows || [];
+  const items = rows.filter(row => row.some(b => !b.callback_data.startsWith('pa:list:')));
+  const parts = body.split(/\n\n(?=\d+\.\s)/);
+  // Keep the original numbered labels if the adapter's grouping is ambiguous.
+  const grouped = parts.length === items.length + 1 && items.every((row, i) => {
+    const number = parts[i + 1].split('.')[0];
+    return row.every(b => b.text.split('·')[0].trim() === number);
   });
+  content.replaceChildren();
+  if (grouped && items.length) {
+    content.append(note(parts[0]));
+    items.forEach((row, i) => {
+      const detail = parts[i + 1];
+      content.append(card(text(detail), reminderButtons(row, detail, true)));
+    });
+  } else {
+    content.append(card(text(body), ...items.map(row => reminderButtons(row, body, false))));
+  }
+  for (const row of rows) if (!items.includes(row)) content.append(reminderButtons(row));
+}
+function goBack() {
+  if (dialog.open) return dialog.close();
+  if (pending || page === 'home') return;
+  page = 'home';
+  draft = reminderPage = '';
+  header();
+  content.replaceChildren();
+  renderHome();
+  window.scrollTo(0, 0);
+  openPage('home');
+}
+back.append(icon('back'));
+refresh.append(icon('refresh'));
+back.onclick = goBack;
+refresh.onclick = () => openPage(page);
+$('#cancel').onclick = () => dialog.close();
+app?.ready();
+app?.expand();
+if (!app?.initData) denied('无法验证身份.');
+else {
+  app.BackButton?.onClick(goBack);
+  openPage('home');
 }
 </script>
 </body>

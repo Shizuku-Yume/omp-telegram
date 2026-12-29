@@ -91,6 +91,7 @@ func (w *worker) beginModelState(request modelOperationRequest) bool {
 }
 
 func (w *worker) interruptModelMenu() {
+	w.interruptPanelModel()
 	messageID := w.modelMenuID
 	w.modelMenuID = 0
 	w.finishMenu(messageID, w.tr(i18n.Msg.SettingsChangeInterruptedResultCouldNotConfirmed))

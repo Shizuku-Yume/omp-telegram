@@ -51,7 +51,7 @@ type todoToolResult struct {
 // OMP v19.8.8 emits todo_updated for changes outside the native tool. Direct
 // calls carry the same full snapshot in result.details and toolResult.details.
 func (w *worker) updateTodoProgress(eventType string, raw []byte) {
-	if !w.taskRunning() || w.finishing || w.progressHidden() || w.research.root && !w.research.roundOpen {
+	if !w.taskRunning() || w.finishing || w.progressHidden() && !w.collectTrace() || w.research.root && !w.research.roundOpen {
 		return
 	}
 	var snapshot todoSnapshot
@@ -86,7 +86,7 @@ func (w *worker) updateTodoProgress(eventType string, raw []byte) {
 	if snapshot.Phases == nil || snapshot.Uncommitted != "" {
 		return
 	}
-	showText := w.b.cfg.ProgressMode == "verbose" || w.b.cfg.ShowTodo
+	showText := w.displaySettings().Todo
 	var next todoProgress
 	var occurrences map[uint64]int
 	for _, phase := range snapshot.Phases {
@@ -202,6 +202,9 @@ func (next *todoProgress) visibleRows(snapshot todoSnapshot, previous todoProgre
 }
 
 func (w *worker) renderTodoProgress(available int) string {
+	if !w.showTodoProgress() {
+		return ""
+	}
 	todo := w.progress.Todo
 	header := w.tr(i18n.Msg.TodoProgress, todo.closed, todo.total)
 	available -= utf16Length(header)

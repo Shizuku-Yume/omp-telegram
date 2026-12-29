@@ -111,6 +111,9 @@ func nativeMenuCommands(catalog omp.CommandCatalog, aliases map[string]string, b
 }
 
 func (b *Bridge) registerCommandMenuWorker(w *worker) {
+	if b.panelEnabled() {
+		return
+	}
 	s := &b.commandMenus
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -132,6 +135,9 @@ func telegramNativeCommandName(name string) bool {
 }
 
 func (b *Bridge) updateCommandMenu(w *worker, commands []telegram.BotCommand) {
+	if b.panelEnabled() {
+		return
+	}
 	// Own a filtered copy; the actor may reuse its catalog's storage.
 	valid := make([]telegram.BotCommand, 0, len(commands))
 	for _, command := range commands {
@@ -187,6 +193,9 @@ func (b *Bridge) removeCommandMenu(w *worker) {
 }
 
 func (b *Bridge) refreshLanguageMenus() {
+	if b.panelEnabled() {
+		return
+	}
 	s := &b.commandMenus
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -269,7 +278,49 @@ func (s *commandMenuState) nextLocked(now time.Time) (int64, []telegram.BotComma
 	return chatID, commands, true, time.Time{}
 }
 
+func (b *Bridge) registerDefaultMenus(ctx context.Context) {
+	b.bootstrapCommandMenus(ctx)
+	registered := 0
+	for _, language := range []string{"", "zh"} {
+		if err := b.tg.SetCommands(ctx, localizedCommands(nil, b.language()), language); err != nil {
+			if ctx.Err() == nil {
+				logTelegramFailure(b.telegramLog, slog.LevelWarn, "telegram_commands_failed", "telegram command registration failed", err, slog.String("language_code", language))
+			}
+			continue
+		}
+		registered++
+	}
+	if registered > 0 {
+		b.telegramLog.Info("telegram command menu registered", "event", "command_menu_registered", "languages", registered)
+	}
+}
+
+func (b *Bridge) publishPanel(ctx context.Context) {
+	var delay time.Duration
+	for ctx.Err() == nil {
+		requestCtx, cancel := context.WithTimeout(ctx, commandMenuTimeout)
+		err := b.tg.ConfigurePanel(requestCtx, b.cfg.AllowedUsers[0], b.cfg.PanelURL, b.local("Panel", "面板"))
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		info := telegram.ClassifyError(err)
+		logTelegramFailure(b.telegramLog, slog.LevelWarn, "panel_menu_failed", "Telegram panel registration failed", err)
+		if info.Code >= 400 && info.Code < 500 && info.Code != 429 {
+			return
+		}
+		delay = nextPollDelay(delay, info.RetryAfter)
+		if !waitPollBackoff(ctx, delay) {
+			return
+		}
+	}
+}
+
 func (b *Bridge) runCommandMenus(ctx context.Context) {
+	if b.panelEnabled() {
+		b.publishPanel(ctx)
+		return
+	}
 	s := &b.commandMenus
 	s.mu.Lock()
 	s.initLocked()

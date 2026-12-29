@@ -38,7 +38,7 @@ func (w *worker) configureTelegramRuntime(ctx context.Context, c *omp.Client) er
 	if _, err := c.Call(ctx, "set_host_tools", map[string]any{"tools": w.telegramTools()}); err != nil {
 		return err
 	}
-	if w.personal() && !w.progressHidden() {
+	if w.personal() && (w.b.panelEnabled() || !w.progressHidden()) {
 		// Older OMP versions may not advertise subagent progress. Tool snapshots still work.
 		sub, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
@@ -81,7 +81,11 @@ func (w *worker) flushDraft(now time.Time) {
 	}
 	text := telegram.TailForTelegram(w.stream.String(), maxPreviewUnits)
 	header := ""
-	if active || w.progress.Thinking.summary != "" || w.compacting || w.progress.Retrying {
+	showSummary := w.progress.Thinking.summary != ""
+	if w.usesPanelDisplay() {
+		showSummary = w.b.panelDisplay().Thinking && w.progress.Trace.publicSummary != ""
+	}
+	if active || showSummary || w.compacting || w.progress.Retrying {
 		header = w.traceHeader(w.progressNativeStatus(), false)
 	}
 	// Refresh an unchanged snapshot before Telegram expires it at 30 seconds.

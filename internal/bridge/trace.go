@@ -37,7 +37,7 @@ type traceCall struct {
 
 func (w *worker) traceActive() bool {
 	t := &w.progress.Trace
-	return len(t.running) != 0 || t.finished != 0 || t.retries != 0 || t.compactions != 0 || w.progress.Todo.total != 0
+	return len(t.running) != 0 || t.finished != 0 || t.retries != 0 || t.compactions != 0 || w.progress.Todo.total != 0 && w.showTodoProgress()
 }
 
 // Read only display-safe argument fields. Native OMP lifts i to intent on
@@ -101,7 +101,7 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 	t := &w.progress.Trace
 	switch e.Type {
 	case "message_update":
-		if !w.b.cfg.ShowThinking {
+		if !w.displaySettings().Thinking {
 			return
 		}
 		if summary := w.progress.Thinking.summary; summary != "" {
@@ -182,7 +182,7 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 func (w *worker) traceAssistant(m message) {
 	t := &w.progress.Trace
 	t.observeUsage(m.Usage)
-	if !w.b.cfg.ShowThinking || !bytes.Contains(m.Content, []byte(`"summary"`)) && !bytes.Contains(m.Content, []byte(`"titles"`)) {
+	if !w.displaySettings().Thinking || !bytes.Contains(m.Content, []byte(`"summary"`)) && !bytes.Contains(m.Content, []byte(`"titles"`)) {
 		return
 	}
 	var blocks []struct {
@@ -280,7 +280,7 @@ func (w *worker) tracePhase(final bool) string {
 		return w.tr(i18n.Msg.CompactingContext)
 	case len(t.running) != 0:
 		return t.running[len(t.running)-1].intent
-	case w.progress.Thinking.active:
+	case w.displaySettings().Thinking && w.progress.Thinking.active:
 		return w.tr(i18n.Msg.ThinkingPhase)
 	case w.stream.Len() > 0:
 		return b.local("Writing a reply", "正在回复")
@@ -293,8 +293,18 @@ func (w *worker) traceHeader(normalHeader string, final bool) string {
 	t, b := &w.progress.Trace, w.b
 	now := time.Now()
 	elapsed := now.Sub(w.progress.StartedAt)
-	showSummary := b.cfg.ShowThinking && t.publicSummary != ""
+	display := w.displaySettings()
+	showSummary := display.Thinking && t.publicSummary != ""
+	if !display.Status {
+		normalHeader = ""
+	}
+	if final && !display.Details {
+		return normalHeader
+	}
 	if final && !w.traceActive() && !(showSummary && !w.progress.StartedAt.IsZero() && elapsed >= 5*time.Second) {
+		if w.usesPanelDisplay() {
+			return normalHeader
+		}
 		return ""
 	}
 	phase := w.tracePhase(final)
@@ -324,7 +334,7 @@ func (w *worker) traceHeader(normalHeader string, final bool) string {
 	if t.retries > 0 {
 		add(fmt.Sprintf(b.local("Automatic retries: %d", "自动重试 %d 次"), t.retries))
 	}
-	if w.progress.Todo.total > 0 {
+	if w.progress.Todo.total > 0 && w.showTodoProgress() {
 		todo := w.progress.Todo
 		add(w.tr(i18n.Msg.TodoProgress, todo.closed, todo.total))
 		for _, row := range todo.rows[:min(len(todo.rows), 5)] {

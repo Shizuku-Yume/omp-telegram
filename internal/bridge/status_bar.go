@@ -1,6 +1,28 @@
 package bridge
 
-import "omp-telegram/internal/i18n"
+import (
+	"omp-telegram/internal/config"
+	"omp-telegram/internal/i18n"
+)
+
+var (
+	disabledStatusBar = config.StatusBar{Progress: [][]string{}, Final: [][]string{}}
+	defaultStatusBar  config.StatusBar
+)
+
+// Use the configured field groups when available. Turning the bar back on
+// with all three groups explicitly empty selects the standard compact fields.
+func (w *worker) statusBar() *config.StatusBar {
+	if w.usesPanelDisplay() {
+		if !w.b.panelDisplay().Status {
+			return &disabledStatusBar
+		}
+		if !w.b.configuredDisplay().Status {
+			return &defaultStatusBar
+		}
+	}
+	return &w.b.cfg.StatusBar
+}
 
 func (w *worker) renderStatusBar(kind string, values compactStatusFields) string {
 	switch kind {
@@ -11,7 +33,7 @@ func (w *worker) renderStatusBar(kind string, values compactStatusFields) string
 	case "final":
 		values.status = assistantCompletedIcon
 	}
-	fields := w.b.cfg.StatusBar.Fields(kind)
+	fields := w.statusBar().Fields(kind)
 	if kind == "progress" {
 		return renderCompactFields(fields, values)
 	}
@@ -20,7 +42,7 @@ func (w *worker) renderStatusBar(kind string, values compactStatusFields) string
 }
 
 func (w *worker) statusNeedsNative(kind string) bool {
-	for _, group := range w.b.cfg.StatusBar.Fields(kind) {
+	for _, group := range w.statusBar().Fields(kind) {
 		for _, field := range group {
 			switch field {
 			case "model", "thinking", "fast", "context", "speed", "quota":

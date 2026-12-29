@@ -76,7 +76,8 @@ func (w *worker) boundAssistantText(text, header string) ([]string, bool) {
 	// Keep the header separate until delivery. Reserve one newline so a
 	// fitting code block cannot push the header out alone.
 	limit := telegram.MaxMessageUTF16
-	if header != "" || len(w.b.cfg.StatusBar.Fields("intermediate")) != 0 || len(w.b.cfg.StatusBar.Fields("final")) != 0 {
+	bar := w.statusBar()
+	if header != "" || len(bar.Fields("intermediate")) != 0 || len(bar.Fields("final")) != 0 {
 		limit -= assistantHeaderUnits + 1
 	}
 	parts, overflow := splitTaskTextLimit(text, partBudget, max(1, limit))
@@ -116,7 +117,7 @@ func (w *worker) acceptAssistantMessage(m message, enforceInputBudget, terminalO
 		return true
 	}
 	w.replyStatus.metrics.observe(m)
-	if w.personal() && !w.progressHidden() {
+	if w.collectTrace() {
 		w.traceAssistant(m)
 	}
 	w.recordAssistantTerminal(m)

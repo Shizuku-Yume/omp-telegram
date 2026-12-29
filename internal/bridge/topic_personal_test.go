@@ -69,9 +69,10 @@ esac
 		}
 		w.handle(in)
 	}
-	if queueState(t, w, 2) != "ignored" || queueState(t, w, 3) != "done" {
-		t.Fatal("WebApp data did not respect the topic boundary")
+	if queueState(t, w, 2) != "ignored" || queueState(t, w, 3) != "ignored" {
+		t.Fatal("retired keyboard data still dispatched a command")
 	}
+	w.handle(topicPersonalInput(t, w, 8, "/reminders"))
 	f.mu.Lock()
 	if len(f.messages) != 2 {
 		f.mu.Unlock()

@@ -40,7 +40,7 @@ func TestPersonalPanelRejectsStaleAndForeignActions(t *testing.T) {
 		if data == "queue" {
 			msg.From.ID = 8
 		}
-		w.handlePanelData(incoming{id: id, msg: msg})
+		w.handle(incoming{id: id, msg: msg})
 		if queueState(t, w, id) != "ignored" {
 			t.Fatalf("accepted stale or foreign panel action %q", data)
 		}
@@ -50,7 +50,6 @@ func TestPersonalActivityLimits(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "list")
 	b := &Bridge{cfg: config.Config{ActivityCommand: path}}
-	w := testWorker(t, &worker{b: b, ctx: t.Context()})
 	for _, tc := range []struct {
 		data string
 		ok   bool
@@ -59,7 +58,7 @@ func TestPersonalActivityLimits(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Setenv("TELEGRAM_BOT_TOKEN", "must-not-leak")
-		if _, err := w.activity("reminders", ""); (err == nil) != tc.ok {
+		if _, err := b.readActivity(t.Context(), "reminders", ""); (err == nil) != tc.ok {
 			t.Errorf("invalid acceptance %t: %v", tc.ok, err)
 		}
 	}

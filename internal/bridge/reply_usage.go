@@ -101,8 +101,8 @@ func supportedProviderUsage(provider string) bool {
 }
 
 func (w *worker) providerUsageEnabled() bool {
-	return w.b.cfg.StatusBar.Has("intermediate", "quota") || w.b.cfg.StatusBar.Has("final", "quota") ||
-		!w.progressHidden() && w.b.cfg.StatusBar.Has("progress", "quota")
+	bar := w.statusBar()
+	return bar.Has("intermediate", "quota") || bar.Has("final", "quota") || !w.progressHidden() && bar.Has("progress", "quota")
 }
 
 func (w *worker) readProviderUsageScope(ctx context.Context, client *omp.Client, state statusState) [32]byte {
@@ -278,7 +278,7 @@ func (w *worker) replyUsageFinished(result operationResult) {
 		return
 	}
 	w.b.providerUsage.save(request.key, request.sample)
-	if w.b.cfg.StatusBar.Has("final", "quota") && request.target != 0 && request.targetProvider == request.key.provider && w.providerUsage.target == request.target && w.providerUsage.key == request.key {
+	if w.statusBar().Has("final", "quota") && request.target != 0 && request.targetProvider == request.key.provider && w.providerUsage.target == request.target && w.providerUsage.key == request.key {
 		fields := request.baseFields
 		fields.quota = w.providerUsageText(request.key.provider, true)
 		header := telegram.RefreshHeader(w.providerUsage.traceHeader, w.renderStatusBar("final", fields))

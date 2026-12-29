@@ -65,6 +65,8 @@ type Bridge struct {
 	workerExits          chan workerExit
 	forgetRequests       chan bindingForgetRequest
 	commandMenus         commandMenuState
+	panelCalls           chan *panelCall
+	display              atomic.Pointer[panelDisplay]
 	languageMu           sync.Mutex
 	interfaceLanguage    atomic.Uint32
 	pace                 personalDeliveryPace
@@ -79,6 +81,7 @@ type incoming struct {
 	msg       *telegram.Message
 	callback  *telegram.CallbackQuery
 	stopDraft int64
+	panel     *panelCall
 }
 type target struct{ chat, thread int64 }
 
@@ -267,6 +270,7 @@ type taskState struct {
 	awaitingContinuation  bool
 	busy                  bool
 	askCancelReceipt      bool
+	panelPreview          string
 	reviewCancelled       bool
 	uiStopped             bool
 	activeInputKind       queuedInputKind
@@ -313,11 +317,14 @@ type runtimeLifecycle struct {
 }
 
 type worker struct {
-	b      *Bridge
-	log    *slog.Logger
-	key    target
-	input  chan incoming
-	client *omp.Client
+	b          *Bridge
+	log        *slog.Logger
+	key        target
+	input      chan incoming
+	panelCall  *panelCall
+	panelModel *panelModelOperation
+	panelStop  bool
+	client     *omp.Client
 	// Cross-worker deletion checks distinguish a live runtime from a retained logical claim.
 	sessionRuntimeActive   atomic.Bool
 	sessionRuntimeStarting atomic.Bool
@@ -748,20 +755,8 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 		storeLog.Error("interface language read failed", "event", "language_read_failed", "error_kind", "persistence")
 		return err
 	}
-	b.bootstrapCommandMenus(ctx)
-	// Command menus improve discoverability but are not required for polling.
-	registered := 0
-	for _, language := range []string{"", "zh"} {
-		if err = tg.SetCommands(ctx, localizedCommands(nil, b.language()), language); err != nil {
-			if ctx.Err() == nil {
-				logTelegramFailure(telegramLog, slog.LevelWarn, "telegram_commands_failed", "telegram command registration failed", err, slog.String("language_code", language))
-			}
-			continue
-		}
-		registered++
-	}
-	if registered > 0 {
-		telegramLog.Info("telegram command menu registered", "event", "command_menu_registered", "languages", registered)
+	if !b.panelEnabled() {
+		b.registerDefaultMenus(ctx)
 	}
 
 	defer func() {
@@ -771,6 +766,11 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 			runErr = err
 		}
 	}()
+	if b.panelEnabled() {
+		if err := b.startPanel(); err != nil {
+			return err
+		}
+	}
 	b.wg.Add(1)
 	go func() {
 		defer b.wg.Done()
@@ -973,6 +973,8 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 
 		}
 		select {
+		case p := <-b.panelCalls:
+			b.routePanel(workers, p)
 		case request := <-b.forgetRequests:
 			if target := workers[request.key]; target == nil || !target.tryForget(request) {
 				request.reply(bindingForgetResult{status: i18n.Msg.BindingChangedBusyUseBindingsRefresh})
@@ -1425,6 +1427,9 @@ func (s consumerSpan) end() {
 }
 
 func (w *worker) say(s string) {
+	if w.panelCall != nil {
+		return
+	}
 	defer w.beginConsumerPhase("store", "say").end()
 	for _, part := range telegram.SplitForTelegram(s, telegram.MaxMessageUTF16) {
 		if e := w.b.db.Enqueue(w.key.chat, w.key.thread, part); e != nil {
@@ -1518,6 +1523,9 @@ func (w *worker) beginTask(q queued) {
 	w.providerUsage.target = 0
 	w.uiSelection = nativeSelectionReceipt{}
 	w.taskState = taskState{active: q.id, activeReplyTo: q.replyTo, owner: q.user, busy: true, activeInputKind: q.kind}
+	if w.b != nil && w.b.panelEnabled() {
+		w.panelPreview = panelQueuePreview(q)
+	}
 	if w.client != nil {
 		w.rootEpoch = w.client.CommandCatalog().Epoch
 	}
@@ -1528,6 +1536,10 @@ func (w *worker) beginTask(q queued) {
 }
 
 func (w *worker) clearTask() {
+	w.panelPreview = ""
+	if w.controlOp != controlAbort {
+		w.panelStop = false
+	}
 	w.endDraft()
 	w.plan.refresh = w.plan.tracked && w.taskActive()
 	if w.pendingSubmission != nil && w.pendingSubmission.q.id == w.active {
@@ -1562,6 +1574,9 @@ func (w *worker) controlInProgress() bool {
 func (w *worker) beginControlOperation(kind controlOperation) { w.controlOp = kind }
 
 func (w *worker) endControlOperation() {
+	if w.controlOp == controlAbort {
+		w.panelStop = false
+	}
 	w.controlOp = controlNone
 	w.nameStopDeadline = time.Time{}
 	w.modelMenuID = 0
@@ -2183,6 +2198,10 @@ func (w *worker) run() {
 }
 
 func (w *worker) operationFinished(result operationResult) {
+	if result.kind == "panel_models" {
+		w.panelModelsFinished(result)
+		return
+	}
 	if result.kind == "busy_state" {
 		w.busyProbeFinished(result)
 		return
@@ -2810,6 +2829,7 @@ func (w *worker) requestAbort(notice string) {
 }
 
 func (w *worker) completeAbort(retire bool, notice string) {
+	panelStop := w.panelStop
 	goal := w.steerFence.goal
 	completed := goal != nil && goal.completedAt != 0 && goal.runEnded && w.steerFence.terminal == terminalDone
 	failed := goal != nil && goal.runEnded && w.steerFence.terminal == terminalUncertain
@@ -2822,11 +2842,13 @@ func (w *worker) completeAbort(retire bool, notice string) {
 	w.endControlOperation()
 	w.uiStopped = false
 	if retire {
-		w.askCancelReceipt = false
+		w.askCancelReceipt = panelStop
 		if w.taskActive() {
 			if completed && w.hasAssistantBody() {
 				w.finishReplyWithStatus(false)
-				w.say(notice)
+				if !panelStop {
+					w.say(notice)
+				}
 				return
 			}
 			if failed {
@@ -2842,7 +2864,9 @@ func (w *worker) completeAbort(retire bool, notice string) {
 		}
 	}
 	w.touchBinding()
-	w.say(notice)
+	if !panelStop {
+		w.say(notice)
+	}
 }
 
 func (w *worker) startOperation(kind string, client *omp.Client, call func(context.Context) (json.RawMessage, error), active int64, message string, metadata ...any) {
@@ -3424,6 +3448,10 @@ func (w *worker) startInternalWithArgs(resume bool, target, expectedCWD string, 
 		w.closeFailedStart()
 		return w.tr(i18n.Msg.ResumedSessionDidNotMatchRequestedOmpSessionID)
 	}
+	if resume && !w.restoring && !w.runtimeResuming && w.panelCall != nil && w.panelCall.Action == "resume" && !w.panelResumeMatches(info.File, info.ID) {
+		w.closeFailedStart()
+		return w.tr(i18n.Msg.ResumedSessionDidNotMatchRequestedOmpSessionID)
+	}
 	continuation := false
 	if w.restoring {
 		if !sameSessionFile(info.File, target) {
@@ -3579,6 +3607,14 @@ func (w *worker) announceDefaultModelFallback(client *omp.Client) {
 	w.say(w.tr(i18n.Msg.Session.DefaultModelFallback))
 }
 func (w *worker) handle(in incoming) {
+	if in.panel != nil {
+		w.handlePanel(in.panel)
+		return
+	}
+	if in.msg != nil && in.msg.WebAppData != nil {
+		w.mark(in.id, store.InboxIgnored)
+		return
+	}
 	if in.stopDraft != 0 {
 		w.handleDraftStop(in)
 		return
@@ -3639,9 +3675,6 @@ func (w *worker) handle(in incoming) {
 	}
 	w.statusReleaseClientID = 0
 	w.touchLogicalActivity()
-	if in.callback == nil && in.msg != nil && w.handlePanelData(in) {
-		return
-	}
 	if in.callback != nil && w.handleActivityCallback(in) {
 		return
 	}
@@ -4785,7 +4818,7 @@ func (w *worker) finishResult(localOnly bool) {
 			w.prepareReplyStatus(false, fields, false)
 		}
 		header := w.replyStatus.header
-		if w.personal() && !w.progressHidden() && !w.research.root {
+		if w.personal() && !w.research.root {
 			header = w.traceHeader(header, true)
 		}
 		w.providerUsage.traceHeader = header
@@ -4841,7 +4874,7 @@ func (w *worker) finishUncertain(notice string) bool {
 }
 
 func (w *worker) finishCancelled(notice string) bool {
-	if w.askCancelReceipt {
+	if w.askCancelReceipt || w.panelStop {
 		notice = ""
 	}
 	return w.finishIncomplete("cancelled", notice)
@@ -5335,10 +5368,10 @@ func (w *worker) processEvent(raw []byte, beforeAck bool) {
 	if w.researchControlEvent(e) {
 		return
 	}
-	if w.b.cfg.ShowThinking && !w.progressHidden() && w.taskRunning() {
+	if w.taskRunning() && w.showThinkingPreview() {
 		w.updateThinkingPreview(e)
 	}
-	if w.personal() && !w.progressHidden() && w.taskRunning() {
+	if w.taskRunning() && w.collectTrace() {
 		w.traceEvent(e, raw)
 	}
 	switch e.Type {
@@ -5597,7 +5630,7 @@ func (w *worker) typing() {
 	// Only "off" suppresses typing actions; "typing-only" keeps them while
 	// hiding progress messages, so this gate intentionally does not use
 	// ProgressMessagesDisabled().
-	if w.b.cfg.ProgressMode == "off" || w.replyStatus.pending != nil {
+	if w.typingDisabled() || w.replyStatus.pending != nil {
 		return
 	}
 	preparing := len(w.queue) > 0 && w.queue[0].preparing
@@ -5675,7 +5708,7 @@ func (p *progressPayloadField) UnmarshalJSON(data []byte) error {
 }
 
 func (w *worker) recordProgressToolPayload(id, eventType string, raw []byte) {
-	if w.b == nil || w.b.cfg.ProgressMode != "verbose" {
+	if !w.verboseProgress() {
 		return
 	}
 	tool, ok := w.progress.ActiveTools[id]
@@ -5740,7 +5773,7 @@ func (w *worker) endProgressTool(id string, failed bool) {
 		return
 	}
 	delete(w.progress.ActiveTools, id)
-	if w.b == nil || w.b.cfg.ProgressMode != "verbose" {
+	if !w.verboseProgress() {
 		return
 	}
 	result := progressToolResult{Name: tool.Name, Args: tool.Args, Detail: tool.Detail, DetailKind: tool.DetailKind, Duration: time.Since(tool.StartedAt).Round(time.Second), Failed: failed}
@@ -5868,7 +5901,7 @@ func (w *worker) progressStatus() string {
 		return w.tr(i18n.Msg.RunningTools)
 	case len(w.progress.ActiveTools) == 1:
 		return w.tr(i18n.Msg.ToolRunningPhase)
-	case w.progress.Thinking.active:
+	case w.progress.Thinking.active && w.displaySettings().Thinking:
 		return w.tr(i18n.Msg.ThinkingPhase)
 	case w.busy:
 		return w.tr(i18n.Msg.Running)
@@ -5933,11 +5966,11 @@ func (w *worker) renderProgress() string {
 	// Budget thinking and running tools first, but display TODO above both.
 	detailBudget := max(0, maxToolDetailsUnits-utf16Length(nativeStatus))
 	var thinking, tools string
-	if w.progress.Thinking.summary != "" {
+	if w.displaySettings().Thinking && w.progress.Thinking.summary != "" {
 		thinking = w.tr(i18n.Msg.ThinkingSummary) + "\n" + telegram.TailForTelegram(w.progress.Thinking.summary, w.thinkingPreviewLimit())
 		detailBudget = max(0, detailBudget-utf16Length(thinking)-len(groupBreak))
 	}
-	verbose := w.b != nil && w.b.cfg.ProgressMode == "verbose"
+	verbose := w.verboseProgress()
 	active := sortedProgressTools(w.progress.ActiveTools)
 	if len(active) > 0 {
 		lines := []string{w.tr(i18n.Msg.Tools)}
@@ -6376,7 +6409,7 @@ func (w *worker) queueCallback(ctx context.Context, q *telegram.CallbackQuery, t
 		w.showQueuePage(c, c.page+1, c.messageID)
 	case strings.HasPrefix(action, "cancel:"):
 		id, err := strconv.ParseInt(strings.TrimPrefix(action, "cancel:"), 10, 64)
-		if err != nil || id <= 0 {
+		if err != nil || id == 0 {
 			delete(w.confirms, token)
 			w.clearKeyboard(c.messageID)
 			_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.ActionExpired))

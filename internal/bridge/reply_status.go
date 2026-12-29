@@ -128,10 +128,10 @@ func (w *worker) finishReplyWithStatus(round bool) {
 		kind = "intermediate"
 	}
 	native := connected && w.statusNeedsNative(kind)
-	if w.personal() && !w.progressHidden() && !w.traceActive() && w.progress.Trace.publicSummary == "" && !w.research.root {
+	if w.personal() && !w.b.panelEnabled() && !w.progressHidden() && !w.traceActive() && w.progress.Trace.publicSummary == "" && !w.research.root {
 		native = false
 	}
-	git := !round && w.b.cfg.StatusBar.Has("final", "git")
+	git := !round && w.statusBar().Has("final", "git")
 	hasBody := w.hasAssistantBody() || w.research.root && w.replyStatus.roundStatusOutboxID != 0
 	if !w.taskActive() || !hasBody || w.ctx.Err() != nil || !native && !git {
 		w.commitReplyStatus(round)
@@ -157,7 +157,7 @@ func (w *worker) finishReplyWithStatus(round bool) {
 	if git {
 		environment = omp.ChildEnv(w.b.cfg.OMPEnvironment)
 	}
-	quota := w.b.cfg.StatusBar.Has(kind, "quota")
+	quota := w.statusBar().Has(kind, "quota")
 	w.background.Add(1)
 	// This read never owns the mutation lane; controls can flush the confirmed reply.
 	go func() {

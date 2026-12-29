@@ -23,6 +23,7 @@ type researchControl struct {
 	input                          incoming
 	queued, accepted, completed    bool
 	coldStart                      bool
+	panelStop                      bool
 	cancel                         context.CancelFunc
 	ctx                            context.Context
 	deadline                       time.Time
@@ -404,6 +405,10 @@ func (w *worker) researchControlFinished(result operationResult) {
 			w.finishResearchControl(c, enabled)
 			return
 		}
+		if c.panelStop {
+			w.panelStop = true
+			defer w.finishPanelStop()
+		}
 		switch c.intent {
 		case "route":
 			w.finishResearchRoute(c, enabled)
@@ -517,7 +522,9 @@ func (w *worker) finishResearchControl(c *researchControl, enabled bool) {
 	if c.intent == "off" {
 		w.uiStopped = false
 		w.mark(c.inbox, store.InboxDone)
-		w.say(w.tr(i18n.Msg.AutoresearchModeDisabledOldResearchTaskNotReplayed))
+		if !c.panelStop {
+			w.say(w.tr(i18n.Msg.AutoresearchModeDisabledOldResearchTaskNotReplayed))
+		}
 	} else {
 		w.say(w.tr(i18n.Msg.AutoresearchClearCompleted))
 	}

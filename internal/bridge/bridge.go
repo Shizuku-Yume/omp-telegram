@@ -67,6 +67,8 @@ type Bridge struct {
 	commandMenus         commandMenuState
 	languageMu           sync.Mutex
 	interfaceLanguage    atomic.Uint32
+	workMode             atomic.Bool
+	pace                 personalDeliveryPace
 	providerUsage        providerUsageCache
 	previews             previewMessages
 	sub2api              sub2apiBridge
@@ -723,6 +725,10 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	b := &Bridge{cfg: cfg, version: version, db: db, tg: tg, bot: bot, log: log, telegramLog: telegramLog, storeLog: storeLog, mediaLog: mediaLog, rpcLog: rpcLog, slots: make(chan struct{}, cfg.MaxWorkers), fatal: make(chan error, 1), mediaSlots: make(chan struct{}, 2), resumeSlots: make(chan struct{}, 2), ctx: ctx, workerExits: make(chan workerExit), forgetRequests: make(chan bindingForgetRequest, 16)}
+	if cfg.PersonalChat {
+		_, statErr := os.Stat(b.workFlag())
+		b.workMode.Store(statErr == nil)
+	}
 	if err := b.initializeArgsSelection(); err != nil {
 		cancel()
 		storeLog.Error("OMP argument selection load failed", "event", "omp_args_selection_failed", "error_kind", "persistence")
@@ -1163,11 +1169,18 @@ func (b *Bridge) deliver(ctx context.Context) error {
 			if side != nil {
 				keyboard = side.keyboardFor(o.Text)
 			}
+			bubble := o.AssistantBody && b.personalChat(o.Chat, o.Thread) && len(o.Text) <= personalBubbleBytes
+			if bubble && !b.pace.wait(ctx, o) {
+				return b.db.RetryOutput(o.ID, time.Now().Unix())
+			}
 			message, err = b.tg.Send(ctx, o.Chat, o.Thread, o.Text, telegram.SendOptions{Header: o.Header, ReplyToMessageID: o.ReplyTo, Keyboard: keyboard})
+			if bubble && err == nil {
+				b.pace.sent(o)
+			}
 			if err == nil && side != nil {
 				clearBtwKeyboard = side.sent(message.MessageID, keyboard != nil)
 			}
-		case "photo", "document":
+		case "photo", "document", "video":
 			_, err = b.tg.SendFile(ctx, o.Chat, o.Thread, o.Kind, o.Path, o.Name, o.Text, telegram.SendOptions{ReplyToMessageID: o.ReplyTo})
 		default:
 			b.storeLog.Error("unsupported outbox content kind", "event", "outbox_read_failed", "reason", "invalid_kind")
@@ -1907,6 +1920,14 @@ func (w *worker) run() {
 	}
 	tick := time.NewTicker(1500 * time.Millisecond)
 	defer tick.Stop()
+	var burst textBurst
+	forget := func(request bindingForgetRequest) {
+		if burst.ready != nil {
+			request.reply(bindingForgetResult{status: i18n.Msg.BindingBusyTryAgainWhenTaskQueueIdle})
+			return
+		}
+		w.forgetBinding(request)
+	}
 	onTick := func() bool {
 		defer w.beginConsumerPhase("tick", "on_tick").end()
 		now := time.Now()
@@ -1922,6 +1943,9 @@ func (w *worker) run() {
 		w.steeredTick(now)
 		w.researchControlTick(now)
 		w.refreshProviderUsage(now)
+		if burst.ready != nil {
+			return false
+		}
 		w.releaseIdleRuntime(now)
 		return w.evictIfIdle(now)
 	}
@@ -1943,13 +1967,17 @@ func (w *worker) run() {
 		case <-w.ctx.Done():
 			return
 		case request := <-w.forgetRequests:
-			w.forgetBinding(request)
+			forget(request)
 			continue
 		case result := <-w.forgetResults:
 			w.forgetFinished(result)
 			continue
 		case in := <-input:
-			w.handle(in)
+			w.receiveInput(&burst, in)
+			w.dispatch()
+			continue
+		case <-burst.ready:
+			w.flushBurst(&burst)
 			w.dispatch()
 			continue
 		case <-done:
@@ -2056,11 +2084,13 @@ func (w *worker) run() {
 		case <-w.ctx.Done():
 			return
 		case request := <-w.forgetRequests:
-			w.forgetBinding(request)
+			forget(request)
 		case result := <-w.forgetResults:
 			w.forgetFinished(result)
 		case in := <-input:
-			w.handle(in)
+			w.receiveInput(&burst, in)
+		case <-burst.ready:
+			w.flushBurst(&burst)
 		case raw, ok := <-events:
 			if !ok {
 				w.failed()
@@ -3419,7 +3449,7 @@ func (w *worker) startInternalWithArgs(resume bool, target, expectedCWD string, 
 		configuredThinking = ""
 	}
 	ctx, cancel = context.WithTimeout(w.ctx, 30*time.Second)
-	_, e = c.Call(ctx, "set_host_tools", map[string]any{"tools": telegramSendTools})
+	_, e = c.Call(ctx, "set_host_tools", map[string]any{"tools": w.telegramTools()})
 	cancel()
 	if e != nil {
 		w.closeFailedStart()
@@ -3575,7 +3605,16 @@ func (w *worker) handle(in incoming) {
 	}
 	w.statusReleaseClientID = 0
 	w.touchLogicalActivity()
+	if in.callback == nil && in.msg != nil && w.handlePanelData(in) {
+		return
+	}
+	if in.callback != nil && w.handleActivityCallback(in) {
+		return
+	}
 	if in.callback == nil && w.routeAskInput(&in) {
+		return
+	}
+	if in.callback == nil && in.msg != nil && w.rejectVoice(in) {
 		return
 	}
 	if in.callback == nil && w.routeFollowupInput(&in) {
@@ -3669,6 +3708,9 @@ func (w *worker) handleSlash(in incoming, text string) {
 	}
 	if cmd == "/guided-goal" {
 		cmd = "/guided_goal"
+	}
+	if w.personal() && w.handlePersonal(in, cmd, slashCommandArguments(tail)) {
+		return
 	}
 	if !knownBridgeCommand(cmd) {
 		w.routeSlashInput(in, text, false)
@@ -5228,7 +5270,7 @@ func (w *worker) processEvent(raw []byte, beforeAck bool) {
 	if w.researchControlEvent(e) {
 		return
 	}
-	if w.b.cfg.ShowThinking && !w.b.cfg.ProgressMessagesDisabled() && w.taskRunning() {
+	if w.b.cfg.ShowThinking && !w.progressHidden() && w.taskRunning() {
 		w.updateThinkingPreview(e)
 	}
 	switch e.Type {
@@ -6062,7 +6104,7 @@ func (w *worker) previewFinished(result previewResult) {
 
 func (w *worker) flushPreview() {
 	w.refreshProgressNative(time.Now())
-	if w.b.cfg.ProgressMessagesDisabled() || w.progressSuppressed || w.replyStatus.pending != nil {
+	if w.progressHidden() || w.progressSuppressed || w.replyStatus.pending != nil {
 		return
 	}
 	if w.previewID == 0 && time.Since(w.progress.StartedAt) < progressInitialDelay {
@@ -6192,6 +6234,12 @@ func (w *worker) confirm(c confirmation, title string, options []string) {
 				button.Style = "danger"
 			}
 			deleteButtons = append(deleteButtons, button)
+		} else if i < choiceCount && c.action == "model" && w.personal() {
+			if i%2 == 0 {
+				k.InlineKeyboard = append(k.InlineKeyboard, nil)
+			}
+			last := len(k.InlineKeyboard) - 1
+			k.InlineKeyboard[last] = append(k.InlineKeyboard[last], button)
 		} else if i < choiceCount {
 			appendSelectionButton(k, i, button)
 		} else {

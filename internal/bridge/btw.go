@@ -249,7 +249,7 @@ func (w *worker) btwEvent(raw []byte) {
 			return
 		}
 		r.lastActivity = time.Now()
-		if !w.b.cfg.ProgressMessagesDisabled() && !r.suppressed {
+		if !w.progressHidden() && !r.suppressed {
 			// Keep one bounded draft even if the admission result is still in
 			// flight. Only a matching ACK makes it eligible for display.
 			if r.deltaID != frame.RecordID {
@@ -345,7 +345,7 @@ func (w *worker) btwTick(now time.Time) {
 		w.cancelBtw(r)
 		return
 	}
-	if w.btw.preview != nil || w.b.cfg.ProgressMessagesDisabled() || r.suppressed {
+	if w.btw.preview != nil || w.progressHidden() || r.suppressed {
 		return
 	}
 	body := telegram.TailForTelegram(r.tail, maxPreviewUnits)

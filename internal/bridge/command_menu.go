@@ -317,6 +317,9 @@ func (b *Bridge) runCommandMenus(ctx context.Context) {
 			continue
 		}
 		localized := localizedCommands(commands, b.language())
+		if chatID > 0 && b.cfg.PersonalChat && b.cfg.Authorized(chatID, chatID) {
+			localized = b.personalMenu(localized)
+		}
 		failed, retry := false, false
 		var retryAfter time.Duration
 		for i, language := range [...]string{"", "zh"} {

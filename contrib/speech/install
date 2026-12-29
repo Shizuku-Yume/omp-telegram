@@ -1,0 +1,80 @@
+#!/usr/bin/python3.12 -I
+"""Install into a new private directory on Ubuntu ARM64 (python3.12-venv, ffmpeg)."""
+
+import hashlib
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+import venv
+
+
+WHEELS = """\
+numpy==2.2.6 --hash=sha256:f2618db89be1b4e05f7a1a847a9c1c0abd63e63a1607d892dd54668dd92faf87
+sherpa-onnx==2.0.4 --hash=sha256:8ec2a24f41c9a7d2f0d46ceb063d2d79e001bd395b1268f748b47f3bafa1589a
+sherpa-onnx-core==2.0.4 --hash=sha256:a3660eb06de68740740877fc9362ef871f2ea37f9bc4b9daf1b6309f5ede54a0
+"""
+
+
+def unpack(root, tag, name, digest, files):
+    url = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/{tag}/{name}.tar.bz2"
+    print(f"Downloading {name}", flush=True)
+    with tempfile.TemporaryFile(dir=root) as archive:
+        with urllib.request.urlopen(url, timeout=90) as response:
+            shutil.copyfileobj(response, archive)
+        archive.seek(0)
+        if hashlib.file_digest(archive, "sha256").hexdigest() != digest:
+            sys.exit(f"SHA-256 mismatch: {name}")
+        archive.seek(0)
+        dest = root / tag
+        dest.mkdir()
+        with tarfile.open(fileobj=archive, mode="r|bz2") as bundle:
+            for member in bundle:
+                path = Path(member.name)
+                if member.isfile() and path.parent == Path(name) and path.name in files:
+                    with bundle.extractfile(member) as src, (dest / path.name).open("xb") as out:
+                        shutil.copyfileobj(src, out)
+        if not all((dest / filename).is_file() for filename in files):
+            sys.exit(f"Incomplete model: {name}")
+
+
+def main():
+    if len(sys.argv) != 2 or not Path(sys.argv[1]).is_absolute():
+        sys.exit("usage: install /absolute/path/to/new-directory")
+    if platform.machine() != "aarch64" or sys.version_info[:2] != (3, 12):
+        sys.exit("Requires ARM64 Python 3.12")
+    if not Path("/usr/bin/ffmpeg").is_file():
+        sys.exit("Install ffmpeg first")
+    os.umask(0o077)
+    root = Path(sys.argv[1]).resolve()
+    if "," in str(root):
+        sys.exit("The model directory cannot contain commas (FST separator)")
+    root.mkdir(parents=True)
+    env = root / ".venv"
+    venv.create(env, with_pip=True)
+    requirements = root / "requirements.txt"
+    requirements.write_text(WHEELS, encoding="ascii")
+    subprocess.run([
+        env / "bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+        "install", "--only-binary=:all:", "--require-hashes", "-r", requirements,
+    ], check=True)
+    unpack(root, "asr-models", "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+           "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e",
+           {"model.int8.onnx", "tokens.txt", "LICENSE"})
+    unpack(root, "tts-models", "vits-piper-zh_CN-xiao_ya-medium",
+           "9396a3dffbb95b037acaa18094500f58d0db9a7c4f2689554e2539717cf0db65",
+           {"zh_CN-xiao_ya-medium.onnx", "tokens.txt", "lexicon.txt", "MODEL_CARD",
+            "phone.fst", "date.fst", "number.fst"})
+    executable = root / "speech"
+    shutil.copyfile(Path(__file__).resolve().with_name("speech"), executable)
+    executable.chmod(0o700)
+    print(executable)
+
+
+if __name__ == "__main__":
+    main()

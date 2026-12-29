@@ -60,13 +60,34 @@ func TestSnapshotConfinesSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{secret, "../" + filepath.Base(outside) + "/secret", "escape/secret", "pipe", "."} {
-		if _, err := Snapshot(context.Background(), workspace, spool, path, "document", ""); err == nil {
-			t.Errorf("accepted unsafe source %q", path)
+		for _, kind := range []string{"document", "video"} {
+			if _, err := Snapshot(context.Background(), workspace, spool, path, kind, ""); err == nil {
+				t.Errorf("accepted unsafe %s source %q", kind, path)
+			}
 		}
 	}
 	entries, err := os.ReadDir(spool)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("rejected sources left snapshots: %v, %v", entries, err)
+	}
+}
+
+func TestVideoSnapshotPreservesFileAndKind(t *testing.T) {
+	workspace, spool := t.TempDir(), t.TempDir()
+	path := filepath.Join(workspace, "clip.mp4")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	file, err := Snapshot(t.Context(), workspace, spool, path, "video", "clip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(file.Path)
+	if err != nil || string(data) != "original" || file.Kind != "video" || file.Name != "clip.mp4" {
+		t.Fatalf("video snapshot = %+v, %v", file, err)
 	}
 }
 

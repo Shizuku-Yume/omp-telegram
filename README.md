@@ -28,6 +28,10 @@ Only one polling service may use a bot token at a time. Do not run it alongside 
 
 ## Installation
 
+### Personal build
+
+For [personal chat](#personal-chat), install an artifact from the `personal` branch or build from that checkout with Go and `just` (requirements below). On Linux ARM64, `just arm64` produces `omp-telegram-linux-arm64`. Install it as `omp-telegram` beside `config.toml`. To upgrade, stop the service, back up its data, replace the binary with a new personal build and restart. **Do not use `omp-telegram update`**: the releases, updater and clone URL below are for upstream and can replace the personal build.
+
 ### Download a release
 
 Download the archive for your architecture from [Releases](https://github.com/fcying/omp-telegram/releases). For amd64:
@@ -172,6 +176,31 @@ deny = ["OMP_TELEGRAM_BOT_TOKEN", "SOME_API_KEY"]
 `deny` lists literal variable names excluded from OMP children; bridge-side TOML `${VAR}` expansion still works. Add a custom Telegram token variable here if OMP should not inherit it.
 
 After changing configuration or its environment, restart the service. For background operation, use a process manager and explicitly provide the environment and a `PATH` containing both omp and its runtime.
+
+## Personal chat
+
+`telegram.personal_chat` defaults to `false`. To enable it, edit the existing `[telegram]` section, keeping your token. Replace both example IDs with your own positive Telegram user ID. Each list must contain only that ID. Personal controls apply only to the ordinary private chat, outside topics.
+
+```toml
+[telegram]
+personal_chat = true
+allowed_users = [123456789]
+allowed_chats = [123456789]
+```
+
+- `/chat` (initial mode) shows typing only. When idle, the bot can combine up to six short messages into one prompt and send short prose replies in separate bubbles. `/work` restores task progress. Switch when idle with an empty queue. The choice survives restarts until you switch again.
+- Reply with `/react <emoji>` to add one standard Telegram reaction. The agent can also react to your current message and immediately send configured voice notes or stickers. Check the chat before retrying an unconfirmed send.
+
+These optional `[telegram]` keys default to empty and require personal chat. Use trusted executables with absolute paths.
+
+| Key | Setup and use |
+| --- | --- |
+| `sticker_dir` | Existing absolute directory of static `.webp` stickers. `/sticker` lists names; `/sticker <name>` sends one without the extension. |
+| `speech_command` | Send a standalone voice note (up to 120 seconds and 8 MB). The supplied helper transcribes it on your server. The bridge passes the transcript to OMP for the model. Use `/voice <text>` or reply to the bot's text with `/voice` (up to 500 characters). |
+| `panel_url` | Serve [index.html](contrib/panel/index.html) over HTTPS without URL credentials, query or fragment. Send `/panel` and open it only from the private chat's reply keyboard. It sends fixed actions to the bot; no custom backend is needed. |
+| `activity_command` | Supply your own executable for `/activity` and `/reminders`. It receives `action` and `id` as arguments and must return JSON with `text` and optional `rows` within 3 seconds. See the [adapter contract](doc/architecture.md#personal-chat). |
+
+The supplied Chinese Xiao Ya voice uses **non-commercial-only training data**. On Ubuntu ARM64 with `python3.12-venv` and `ffmpeg` installed, run `contrib/speech/install /absolute/path/to/new-directory` as the service user. Choose a new writable path without commas. Set `speech_command` to the executable path printed by the installer and restart the bridge.
 
 ## Usage
 
@@ -455,7 +484,7 @@ Dialogs that block OMP startup before connection are not supported: startup time
 | `/compact` fails | Short sessions may have nothing to compact. Check OMP's model configuration if local compaction also fails. |
 | Unsupported database schema | Back up the data and use a supported database or fresh data directory; do not change a version number by hand. |
 
-Undo/rewind and redo, voice and transcription, automatic topic creation, and arbitrary terminal/editor interfaces are not supported. Native Ask, selection, confirmation, and plain-text input dialogs are supported as described above, but not every interactive tool approval is available remotely. Automatic approval is never enabled by the bridge.
+Undo/rewind and redo, automatic topic creation, and arbitrary terminal/editor interfaces are not supported. Native Ask, selection, confirmation, and plain-text input dialogs are supported as described above, but not every interactive tool approval is available remotely. Automatic approval is never enabled by the bridge.
 
 An oversized assistant reply is truncated with a notice. Later replies and the final summary have their own display limits. OMP's native session history is not truncated.
 
@@ -697,7 +726,7 @@ Logs are written to stderr; use your process manager for storage and rotation. P
 - [ ] **Undo/rewind and redo.** Native tree navigation is available, but safe input identification, durable rewind and active steer cancellation remain unresolved. Track [#53](https://github.com/fcying/omp-telegram/issues/53). Rewinding conversation context would not undo file changes or other external side effects.
 - [ ] **Reuse the OMP process after Stop.** Requires reliable upstream cancellation. For now, Stop retires the process while preserving its session.
 - [ ] **Active-task input routing.** Evaluate routing ordinary messages according to OMP's effective `steeringTarget`, `/steer <message>` directly to the active task, `/followup <message>` to the queue, and `/btw <question>` to a separate side conversation. Obtain the effective setting once when each OMP process starts; later changes would take effect on process restart. The bridge currently treats ordinary messages as steers. RPC does not yet expose the effective setting or equivalent CLI routing. Track [OMP PR #23423](https://github.com/can1357/oh-my-pi/pull/23423); its proposed RPC `aside` delivers input to the main task at a step boundary, so it is not equivalent to the CLI side conversation. Reassess when upstream provides the required support.
-- [ ] **Scheduled monitoring.** Bounded loops are not a persistent scheduler. Upstream closed [#2763](https://github.com/can1357/oh-my-pi/issues/2763) as not planned. The bridge will not implement a separate scheduler.
+- [ ] **Scheduled monitoring.** [Personal chat](#personal-chat) can display activity and manage reminders through an external program. Neither this integration nor bounded loops provide a persistent scheduler. Upstream closed [#2763](https://github.com/can1357/oh-my-pi/issues/2763) as not planned. The bridge will not implement a separate scheduler.
 - [ ] **Next-message suggestions.** After upstream RPC support is merged and released, integrate OMP's suggested next messages into Telegram conversations. Track [OMP PR #18659](https://github.com/can1357/oh-my-pi/pull/18659); the Telegram interaction and final RPC contract remain to be determined.
 
 ## Development

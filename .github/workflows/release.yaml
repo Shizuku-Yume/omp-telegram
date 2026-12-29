@@ -3,7 +3,7 @@ name: release
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, personal]
   workflow_dispatch:
 
 permissions:
@@ -44,6 +44,9 @@ jobs:
           fi
           prerelease=true
           version="dev-latest"
+          if [[ "$GITHUB_REF" == "refs/heads/personal" ]]; then
+            version="${source_version}-personal.${GITHUB_RUN_NUMBER}"
+          fi
           if [[ "$GITHUB_REF" == "refs/heads/main" ]] && ! git show-ref --verify --quiet "refs/tags/${source_version}"; then
             version="$source_version"
             prerelease=false
@@ -174,7 +177,7 @@ jobs:
   # so contributors can test the exact PR build; fork pull requests remain build-only below.
   release:
     needs: [prepare, build, race]
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.ref != 'refs/heads/personal' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     concurrency:
       group: release-publish

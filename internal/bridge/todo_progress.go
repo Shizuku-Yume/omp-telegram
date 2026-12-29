@@ -51,7 +51,7 @@ type todoToolResult struct {
 // OMP v19.8.8 emits todo_updated for changes outside the native tool. Direct
 // calls carry the same full snapshot in result.details and toolResult.details.
 func (w *worker) updateTodoProgress(eventType string, raw []byte) {
-	if !w.taskRunning() || w.finishing || w.b.cfg.ProgressMessagesDisabled() || w.research.root && !w.research.roundOpen {
+	if !w.taskRunning() || w.finishing || w.progressHidden() || w.research.root && !w.research.roundOpen {
 		return
 	}
 	var snapshot todoSnapshot

@@ -365,7 +365,15 @@ func (w *worker) showModelPage(c confirmation, page int) {
 	var buttons []string
 	for index := current.start; index < current.end; index++ {
 		c.options = append(c.options, c.uiQuestion.Options[index].Label)
-		buttons = append(buttons, strconv.Itoa(index+1))
+		if w.personal() {
+			label := c.models[index].Role
+			if strings.HasPrefix(c.uiQuestion.Options[index].Label, "* ") {
+				label = "✓ " + label
+			}
+			buttons = append(buttons, clipUTF16(label, 30))
+		} else {
+			buttons = append(buttons, strconv.Itoa(index+1))
+		}
 	}
 	if page > 0 {
 		c.options = append(c.options, "Previous")

@@ -45,10 +45,20 @@ func (w *worker) remainingAssistantReplies(notice string) []string {
 // Bound one assistant message, reserving room for terminal status and a
 // truncation notice. Only the separate live output cap spans messages.
 func (w *worker) boundedAssistantReplies(text string) ([]string, bool) {
-	return w.boundedAssistantRepliesWithHeader(text, "")
+	return w.boundAssistantText(text, "")
 }
 
 func (w *worker) boundedAssistantRepliesWithHeader(text, header string) ([]string, bool) {
+	parts, truncated := w.boundAssistantText(text, header)
+	// Only expand a complete, fitting assistant body. Interrupted output,
+	// side conversations and native commands keep the standard splitter.
+	if !truncated && len(parts) == 1 && w.activeInputKind == queuedPrompt && !w.research.root && w.casual() {
+		parts = personalBubbles(parts)
+	}
+	return parts, truncated
+}
+
+func (w *worker) boundAssistantText(text, header string) ([]string, bool) {
 	if text == "" {
 		return nil, false
 	}

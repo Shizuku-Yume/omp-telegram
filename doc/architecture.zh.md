@@ -150,6 +150,24 @@ TOML 解析后仅展开一次字符串引用: `$VAR`, `${VAR}`, `$$` 表示字�
 
 Linux 上通过 [`startProcess`](../internal/omp/process_linux.go) 启动的原生 RPC, ACP, model-query, render/export 和删除路径使用独立 process group 与 parent-death SIGTERM. 创建进程的 OS thread 在 `Wait` 返回前保持锁定, 因为 Linux 将该信号关联到创建线程. 这些路径正常关闭时可升级为 kill 所属进程组; parent death 本身不提供后续 SIGKILL 升级. `/doctor` 版本探针直接使用 `exec.CommandContext`, 不具备上述进程组/父死亡保护. 忽略信号, 继续存活的后代, 逃离进程组或清除 parent-death 设置都需要外部 containment. RPC/ACP stderr 被丢弃; render 路径解析仅在内部检查有界原生诊断. 原始诊断不会转发到日志或 Telegram.
 
+## 个人聊天
+
+未显式启用个人聊天时, [`personalSettings`](../internal/config/personal.go) 拒绝个人聊天专用配置. 启用时, 两个允许列表必须各自只含同一个正 ID. [个人聊天控制](../internal/bridge/personal.go) 仅用于 owner 的普通私聊 (thread ID 为 0). Worker 空闲且队列为空时, 先写入或移除数据目录中的 `work-mode` 文件, 再公布模式变更. 文件不存在时使用 `/chat` (仅显示正在输入); `/work` 恢复任务进度, 仍遵守 `progress_mode = "off"`.
+
+在 `/chat` 下, 空闲 worker [合并连续短消息](../internal/bridge/burst.go), 每条最多 160 字, 排除命令, 回复, 媒体, 多行文字和带问号的消息. 停顿 800 ms, 总时长达到 2.5 秒, 收到第 6 条或遇到不符合条件的输入时立即结束收集. 恢复时还依据 Telegram 时间戳限制合并范围. 各条消息保持 pending, 直到 `MergePending` 将换行拼接的输入保存到首条 inbox ID 下. 单条非结构化短回复可按空行拆成最多 4 条气泡 (总计不超过 1200 字节). 交付 worker 共享各 chat 最近一次成功发送的时间, 让同一 inbox 项的后续分片间隔 300 ms.
+
+[`telegram_social`](../internal/bridge/social.go) 只提供表情回应和已配置的语音及贴纸动作. Worker 指定目标 chat 和当前消息 ID, 再次校验动作, 按 client 和 generation 隔离异步结果. `speech_command transcribe FILE` 从 stdout 返回转录文本供模型使用. `speech_command speak` 从 stdin 读取文字, 向 stdout 写入供 Telegram 发送的 Ogg Opus 音频. 送达状态不明时不自动重试.
+
+[回复键盘](../internal/telegram/panel.go) 打开静态 Mini App. `WebAppData` 不可信. 仅接受 owner 在普通私聊单独发送的 `activity`, `reminders`, `chat`, `work`, `model`, `thinking`, `status`, `queue` 或 `sticker`, 交给已有 slash 命令处理, 忽略其他内容. 原始数据不得传给模型或子进程.
+
+Bridge 直接执行 [`activity_command`](../internal/bridge/activity.go), 传入 `action` 和 `id` 两个参数. 初始动作 `activity` 和 `reminders` 的 ID 为空字符串. 环境仅含 `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin` 和 `PYTHONDONTWRITEBYTECODE=1`. 外部程序负责提醒状态, 过期和去重, 须在 3 秒内成功退出并向 stdout 输出最多 32 KiB 的 JSON, 例如:
+
+```json
+{"text":"查看提醒","rows":[[{"text":"下一页","callback_data":"pa:list:2"}]]}
+```
+
+`text` 长度为 1..4000 个 UTF-16 单元. 可选的 `rows` 最多 12 行, 每行 1..4 个按钮, 标签不能为空. 回调数据须匹配 `^pa:(done|later|cancel|list):([a-f0-9]{16}|[0-9]{1,5})$`. 仅接受 owner 在同一普通私聊点击本 bot 消息按钮产生的回调, 从中提取下一次动作和 ID. 输出无效或超时时报告失败, 不重放.
+
 ## 执行 worker 与 RPC
 
 ### Actor 所有权与输入通道

@@ -74,7 +74,7 @@ func Prepare(ctx context.Context, client *telegram.Client, dataDir string, messa
 	if !message.HasAttachment() {
 		return Input{Text: message.Text}, nil
 	}
-	return prepareMessages(ctx, client, dataDir, []telegram.Message{message}, false)
+	return prepareMessages(ctx, client, dataDir, []telegram.Message{message}, false, "")
 }
 
 // PrepareAlbum downloads an ordered set of supported attachments into one
@@ -83,7 +83,7 @@ func PrepareAlbum(ctx context.Context, client *telegram.Client, dataDir string, 
 	if len(messages) == 0 {
 		return Input{}, ErrAlbumNoAttachments
 	}
-	return prepareMessages(ctx, client, dataDir, messages, true)
+	return prepareMessages(ctx, client, dataDir, messages, true, "")
 }
 
 type preparedAttachment struct {
@@ -91,9 +91,13 @@ type preparedAttachment struct {
 	note string
 }
 
-func prepareMessages(ctx context.Context, client *telegram.Client, dataDir string, messages []telegram.Message, album bool) (result Input, err error) {
+type downloader interface {
+	Download(context.Context, string, string, int64) error
+}
+
+func prepareMessages(ctx context.Context, client downloader, dataDir string, messages []telegram.Message, album bool, speechCommand string) (result Input, err error) {
 	for _, message := range messages {
-		if !message.HasAttachment() {
+		if !message.HasAttachment() || message.Voice != nil && (album || speechCommand == "") {
 			return Input{}, ErrUnsupportedAlbumMember
 		}
 	}
@@ -110,7 +114,7 @@ func prepareMessages(ctx context.Context, client *telegram.Client, dataDir strin
 		return Input{}, ErrCannotCreateAttachmentDirectory
 	}
 	defer func() {
-		if err != nil {
+		if err != nil || speechCommand != "" {
 			_ = root.RemoveAll(rel)
 		}
 	}()
@@ -130,6 +134,10 @@ func prepareMessages(ctx context.Context, client *telegram.Client, dataDir strin
 	closeErr := marker.Close()
 	if writeErr != nil || written != len(incomingPreparingContents) || closeErr != nil || dir.Sync() != nil {
 		return Input{}, ErrCannotPersistAttachmentPreparationMarker
+	}
+
+	if speechCommand != "" {
+		return transcribeVoice(ctx, client, filepath.Join(inboxRoot, rel), messages[0], speechCommand)
 	}
 
 	var images []Image
@@ -322,8 +330,8 @@ func Snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption str
 	limit := MaxDocumentBytes
 	if kind == "photo" {
 		limit = MaxPhotoBytes
-	} else if kind != "document" {
-		return File{}, errors.New("attachment kind must be photo or document")
+	} else if kind != "document" && kind != "video" {
+		return File{}, errors.New("attachment kind must be photo, video or document")
 	}
 	units := 0
 	for _, r := range caption {

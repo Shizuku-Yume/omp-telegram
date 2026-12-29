@@ -32,5 +32,5 @@ func (w *worker) statusNeedsNative(kind string) bool {
 }
 
 func (w *worker) liveStatusNeedsNative() bool {
-	return w.statusNeedsNative("intermediate") || !w.b.cfg.ProgressMessagesDisabled() && w.statusNeedsNative("progress")
+	return w.statusNeedsNative("intermediate") || !w.progressHidden() && w.statusNeedsNative("progress")
 }

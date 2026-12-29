@@ -121,6 +121,8 @@ func (c *Client) sendFile(ctx context.Context, chatID, threadID int64, kind, pat
 	method := "sendDocument"
 	if kind == "photo" {
 		limit, method = 10_000_000, "sendPhoto"
+	} else if kind == "video" {
+		method = "sendVideo"
 	} else if kind != "document" {
 		return message, deliveryFailure(errors.New("telegram: unsupported attachment kind"), false)
 	}

@@ -38,6 +38,11 @@ type Config struct {
 	QueueCapacity         int
 	DatabaseRetentionDays int
 	ProgressMode          string
+	PersonalChat          bool
+	SpeechCommand         string
+	StickerDir            string
+	ActivityCommand       string
+	PanelURL              string
 	ShowTodo              bool
 	TodoMaxItems          int
 	ShowThinking          bool
@@ -83,6 +88,11 @@ type telegramFileConfig struct {
 	AllowedUsers        []any               `toml:"allowed_users"`
 	AllowedChats        []any               `toml:"allowed_chats"`
 	ProgressMode        string              `toml:"progress_mode"`
+	PersonalChat        bool                `toml:"personal_chat"`
+	SpeechCommand       string              `toml:"speech_command"`
+	StickerDir          string              `toml:"sticker_dir"`
+	ActivityCommand     string              `toml:"activity_command"`
+	PanelURL            string              `toml:"panel_url"`
 	ShowTodo            bool                `toml:"show_todo"`
 	TodoMaxItems        any                 `toml:"todo_max_items"`
 	ShowThinking        bool                `toml:"show_thinking"`
@@ -231,6 +241,10 @@ func load(path, baseDir string) (Config, error) {
 		value *string
 	}{
 		{"telegram.token", &raw.Telegram.Token},
+		{"telegram.speech_command", &raw.Telegram.SpeechCommand},
+		{"telegram.sticker_dir", &raw.Telegram.StickerDir},
+		{"telegram.activity_command", &raw.Telegram.ActivityCommand},
+		{"telegram.panel_url", &raw.Telegram.PanelURL},
 		{"omp.binary", &raw.OMP.Binary},
 		{"storage.data_dir", &raw.Storage.DataDir},
 		{"logging.level", &raw.Logging.Level},
@@ -349,6 +363,9 @@ func load(path, baseDir string) (Config, error) {
 		return c, err
 	}
 	if c.AllowedChats, err = integers(raw.Telegram.AllowedChats, "telegram.allowed_chats"); err != nil {
+		return c, err
+	}
+	if err = c.personalSettings(raw.Telegram); err != nil {
 		return c, err
 	}
 	workers, err := integer(raw.Worker.MaxWorkers, "worker.max_workers")

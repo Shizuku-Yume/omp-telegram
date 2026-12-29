@@ -20,10 +20,10 @@ import (
 
 var telegramSendTools = []map[string]any{{
 	"name": "telegram_send", "label": "Send Telegram attachment", "loadMode": "essential",
-	"description": "Queue an image or file from the current workspace for delivery to the current Telegram conversation when the user asks for it. Use kind photo for inline JPEG/PNG images, or document for original files. Only regular files inside this workspace are allowed. Success means queued, not confirmed delivery.",
+	"description": "Queue a file from the current workspace for delivery to this Telegram conversation when requested. Use photo for inline JPEG/PNG, video for MP4, or document for original files. Only regular files inside this workspace are allowed. Success means queued, not confirmed delivery.",
 	"parameters": map[string]any{"type": "object", "properties": map[string]any{
 		"path":    map[string]any{"type": "string", "description": "Path to an existing file inside the current workspace."},
-		"kind":    map[string]any{"type": "string", "enum": []string{"photo", "document"}, "description": "Defaults to document; photo requires JPEG/PNG within Telegram photo limits."},
+		"kind":    map[string]any{"type": "string", "enum": []string{"photo", "document", "video"}, "description": "Defaults to document; photo requires JPEG/PNG within Telegram photo limits; video is for MP4."},
 		"caption": map[string]any{"type": "string", "description": "Optional caption, at most 1024 UTF-16 code units."},
 	}, "required": []string{"path"}, "additionalProperties": false},
 }}
@@ -45,6 +45,7 @@ type mediaResult struct {
 	count          int
 }
 type sendResult struct {
+	social     bool
 	id         string
 	generation int64
 	file       media.File
@@ -127,6 +128,24 @@ func (w *worker) cancelHostRequests() {
 	w.cancelPendingHostRequests()
 	w.hostBatch = nil
 }
+
+// Reject unsupported voice notes before they can consume a follow-up or join an album.
+func (w *worker) rejectVoice(in incoming) bool {
+	if in.msg.Voice == nil {
+		return false
+	}
+	if !w.personal() {
+		w.mark(in.id, "ignored")
+		return true
+	}
+	if err := media.ValidateVoice(*in.msg, w.b.cfg.SpeechCommand); err != nil {
+		w.mark(in.id, store.InboxCancelled)
+		w.say(w.tr(i18n.Msg.AttachmentCouldNotPrepared, mediaPreparationError(w.b.language(), err)))
+		return true
+	}
+	return false
+}
+
 func (w *worker) queueMedia(in incoming) {
 	w.initMedia()
 	message := *in.msg
@@ -449,7 +468,14 @@ func (w *worker) startMediaPreparation(id int64, messages []telegram.Message, al
 		}
 	}
 	members := append([]telegram.Message(nil), messages...)
-	skillCaption := takeSkillCaption(members, w.b.bot.Username)
+	var skillCaption, speechCommand string
+	if !album && members[0].Voice != nil {
+		if w.personal() {
+			speechCommand = w.b.cfg.SpeechCommand
+		}
+	} else {
+		skillCaption = takeSkillCaption(members, w.b.bot.Username)
+	}
 	dataDir := w.b.cfg.DataDir
 	owner := media.IncomingOwner{SessionID: w.sessionID, Workspace: w.binding.Workspace}
 	mediaLogger := w.mediaTaskLogger(id)
@@ -463,6 +489,8 @@ func (w *worker) startMediaPreparation(id int64, messages []telegram.Message, al
 		case w.b.mediaSlots <- struct{}{}:
 			if album {
 				prepared, err = media.PrepareAlbum(ctx, w.b.tg, dataDir, members)
+			} else if members[0].Voice != nil {
+				prepared, err = media.PrepareVoice(ctx, w.b.tg, dataDir, members[0], speechCommand)
 			} else {
 				prepared, err = media.Prepare(ctx, w.b.tg, dataDir, members[0])
 			}
@@ -671,6 +699,18 @@ func removeMediaSnapshot(path string, logger *slog.Logger) {
 
 func mediaPreparationError(language i18n.Language, err error) string {
 	switch {
+	case errors.Is(err, media.ErrVoiceUnavailable):
+		if language == i18n.Chinese {
+			return "未配置语音转录."
+		}
+	case errors.Is(err, media.ErrInvalidVoice):
+		if language == i18n.Chinese {
+			return "请单独发送不超过 120 秒和 8 MB 的语音."
+		}
+	case errors.Is(err, media.ErrSpeechFailed):
+		if language == i18n.Chinese {
+			return "语音转录失败. 请重试或发送文字."
+		}
 	case errors.Is(err, media.ErrAlbumNoAttachments):
 		return i18n.Text(language, i18n.Msg.AlbumNoAttachments)
 	case errors.Is(err, media.ErrUnsupportedAlbumMember):
@@ -693,9 +733,8 @@ func mediaPreparationError(language i18n.Language, err error) string {
 		return i18n.Text(language, i18n.Msg.CannotReadDownloadedAttachment)
 	case errors.Is(err, media.ErrCannotSaveIncomingAttachmentSessionOwner):
 		return i18n.Text(language, i18n.Msg.CannotSaveIncomingAttachmentSessionOwner)
-	default:
-		return err.Error()
 	}
+	return err.Error()
 }
 
 func (w *worker) preparedMedia(result mediaResult) {
@@ -932,7 +971,7 @@ func (w *worker) hostSend(event rpcEvent) {
 	if !connected {
 		return
 	}
-	if event.ToolName != "telegram_send" {
+	if event.ToolName != "telegram_send" && !(event.ToolName == socialTool && w.personal()) {
 		w.sendHostResult(client, event.ID, "Unsupported host tool.", true)
 		return
 	}
@@ -966,6 +1005,10 @@ func (w *worker) hostSend(event rpcEvent) {
 		w.hostDeferred[event.ID] = event
 		return
 	}
+	if event.ToolName == socialTool {
+		w.hostSocial(client, event)
+		return
+	}
 	var request struct {
 		Path    string
 		Kind    string
@@ -980,8 +1023,8 @@ func (w *worker) hostSend(event rpcEvent) {
 	if request.Kind == "" {
 		request.Kind = "document"
 	}
-	if request.Kind != "document" && request.Kind != "photo" {
-		w.sendHostResult(client, event.ID, "Attachment kind must be photo or document.", true)
+	if request.Kind != "document" && request.Kind != "photo" && request.Kind != "video" {
+		w.sendHostResult(client, event.ID, "Attachment kind must be photo, video or document.", true)
 		return
 	}
 	ctx, cancel := context.WithCancel(w.ctx)
@@ -1020,6 +1063,10 @@ func (w *worker) preparedSend(result sendResult) {
 	}
 	cancel()
 	delete(w.hostRequests, result.id)
+	if result.social {
+		w.finishSocial(result)
+		return
+	}
 	if result.err != nil {
 		if !mediaCancellation(result.err) {
 			result.logger.Warn("attachment snapshot failed", "event", "snapshot_failed", "error_kind", mediaErrorKind(result.err))

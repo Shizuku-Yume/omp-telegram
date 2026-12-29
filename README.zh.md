@@ -28,6 +28,10 @@
 
 ## 安装
 
+### 个人版
+
+使用[个人聊天](#个人聊天)时, 请安装 `personal` 分支的构建产物, 或在该分支用 Go 和 `just` 构建 (版本要求见下文). Linux ARM64 版用 `just arm64` 生成 `omp-telegram-linux-arm64`, 将它命名为 `omp-telegram` 并放在 `config.toml` 旁. 升级时先停服并备份数据, 再换用新版个人版二进制文件并重启. **不要运行 `omp-telegram update`**. 下文的发布包, 更新命令和克隆地址均指向上游, 使用上游版本会覆盖个人版.
+
 ### 下载发布版
 
 从 [Releases](https://github.com/fcying/omp-telegram/releases) 下载对应架构的压缩包. amd64 示例:
@@ -172,6 +176,31 @@ deny = ["OMP_TELEGRAM_BOT_TOKEN", "SOME_API_KEY"]
 `deny` 列出不传给 OMP 子进程的字面变量名; bridge 侧的 TOML `${VAR}` 仍会展开. 如果使用自定义 Telegram token 变量名且不希望 OMP 继承, 将其加入这里.
 
 修改配置或环境变量后需重启服务. 后台运行时请使用进程管理器, 明确提供环境变量, 并确保 `PATH` 同时包含 omp 及其运行时.
+
+## 个人聊天
+
+`telegram.personal_chat` 默认为 `false`. 启用时修改已有的 `[telegram]` 段, 保留 token, 将两处示例 ID 都换成自己的 Telegram 用户 ID. 两个列表都只能包含这同一个正整数. 个人聊天功能仅用于普通私聊, 不适用于 topic.
+
+```toml
+[telegram]
+personal_chat = true
+allowed_users = [123456789]
+allowed_chats = [123456789]
+```
+
+- `/chat` (初始模式) 只显示正在输入. 空闲时, bot 可将最多 6 条连续短消息合并为一次提问, 也可将简短的纯文字回复分成多条发送. `/work` 恢复任务进度展示. 请在空闲且队列为空时切换. 重启后仍保留所选模式, 直到下次切换.
+- 回复消息并发送 `/react <表情>` 可添加一个 Telegram 标准表情回应. Agent 也能回应你的当前消息, 并直接发送已配置的语音或贴纸. 无法确认是否送达时, 请先查看聊天记录再重试.
+
+以下 `[telegram]` 选项默认为空, 仅在开启个人聊天后可配置. 可执行程序须可信且使用绝对路径.
+
+| 配置项 | 设置与用法 |
+| --- | --- |
+| `sticker_dir` | 存放静态 `.webp` 贴纸的已有目录, 使用绝对路径. `/sticker` 列出名称, `/sticker <名称>` 按名称发送, 不加扩展名. |
+| `speech_command` | 单独发送一条语音 (最多 120 秒且不超过 8 MB). 随附程序在你的服务器上转写, 转录文本会发给模型. 发送 `/voice <文本>` 或回复 bot 的文字消息并发送 `/voice` 可朗读最多 500 字. |
+| `panel_url` | 通过 HTTPS 托管 [index.html](contrib/panel/index.html), URL 不带凭据, 查询参数或片段. 发送 `/panel` 后仅从私聊回复键盘打开. 面板只向 bot 发送固定动作, 无需自建后端. |
+| `activity_command` | 自备可执行程序处理 `/activity` 和 `/reminders`. 程序接收 `action` 和 `id` 两个参数, 须在 3 秒内返回含 `text` 和可选 `rows` 的 JSON. 见[程序接口](doc/architecture.zh.md#个人聊天). |
+
+随附的中文小雅语音模型的训练数据**仅限非商用**. 在 Ubuntu ARM64 上安装 `python3.12-venv` 和 `ffmpeg` 后, 用服务账号运行 `contrib/speech/install /absolute/path/to/new-directory`. 请指定尚不存在, 可写且不含逗号的路径. 将安装程序输出的可执行文件路径填入 `speech_command`, 再重启 Bridge.
 
 ## 使用
 
@@ -454,7 +483,7 @@ Extensions 仍独立支持基于 questions 的 `ui.askDialog` 和 `set_ask_dialo
 | `/compact` 失败 | 短 session 可能没有可压缩内容. 如果本机 OMP 也失败, 检查其 model 配置. |
 | 数据库结构不支持 | 备份数据, 使用受支持的数据库或新数据目录; 不要手动修改版本号. |
 
-不支持 undo/rewind 和 redo, 语音/转写, 自动创建 topic, 以及任意终端或编辑器界面. 原生 Ask, 选择, 确认和纯文本输入对话按上文支持, 但不是所有交互式工具审批都能远程完成. Bridge 从不自动批准工具操作.
+不支持 undo/rewind 和 redo, 自动创建 topic, 以及任意终端或编辑器界面. 原生 Ask, 选择, 确认和纯文本输入对话按上文支持, 但不是所有交互式工具审批都能远程完成. Bridge 从不自动批准工具操作.
 
 单条助手回复过长时会截断并提示. 后续回复和最终总结各自独立计算显示上限. OMP 原生 session 历史不会被截断.
 
@@ -696,7 +725,7 @@ Bridge 数据保存在 `<storage.data_dir>/omp-telegram.db`, 包括已接受的 
 - [ ] **Undo/rewind 和 redo.** 原生树导航已经可用, 但安全的输入身份关联, 持久化回退和活动 steer 撤销仍未解决. 跟踪 [#53](https://github.com/fcying/omp-telegram/issues/53). 对话上下文回退不会撤销文件修改或其他外部副作用.
 - [ ] **Stop 后复用 OMP 进程.** 等待上游提供可靠的取消机制. 目前 Stop 会退役进程, 保留 session.
 - [ ] **任务运行时的输入路由.** 评估让普通消息遵循 OMP 实际生效的 `steeringTarget`, 用 `/steer <message>` 直接指导当前任务, 用 `/followup <message>` 排队, 用 `/btw <question>` 发起独立侧问. 每个 OMP 进程启动时获取一次实际生效的设置; 之后的配置变更在进程重启后生效. Bridge 目前将普通消息作为 steer 发送. RPC 尚未暴露实际生效的设置或等价的 CLI 路由能力. 跟踪 [OMP PR #23423](https://github.com/can1357/oh-my-pi/pull/23423); 该 PR 的 RPC `aside` 在 step 边界将输入交给主任务, 与 CLI 独立侧问并不等价. 等上游提供所需支持后再评估.
-- [ ] **定时监控.** 有上限的循环不是持久化调度器. 上游 [#2763](https://github.com/can1357/oh-my-pi/issues/2763) 已关闭且暂无支持计划. Bridge 不单独实现调度器.
+- [ ] **定时监控.** [个人聊天](#个人聊天) 可通过外部程序查看活动和管理提醒. 此功能和有上限的循环都不提供持久化调度. 上游 [#2763](https://github.com/can1357/oh-my-pi/issues/2763) 已关闭且暂无支持计划. Bridge 不单独实现调度器.
 - [ ] **下一条消息建议.** 等待上游 RPC 支持合并并发布后, 将 OMP 的下一条消息建议接入 Telegram 对话. 跟踪 [OMP PR #18659](https://github.com/can1357/oh-my-pi/pull/18659); Telegram 交互方式和最终 RPC 契约尚待确定.
 
 ## 开发

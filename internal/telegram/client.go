@@ -60,6 +60,7 @@ type ExternalReplyInfo struct {
 
 type Message struct {
 	MessageID         int64              `json:"message_id"`
+	Date              int64              `json:"date,omitempty"`
 	MessageThreadID   int64              `json:"message_thread_id"`
 	From              *User              `json:"from"`
 	Chat              Chat               `json:"chat"`
@@ -68,6 +69,8 @@ type Message struct {
 	Photo             []PhotoSize        `json:"photo"`
 	Document          *Document          `json:"document"`
 	Video             *Video             `json:"video,omitempty"`
+	Voice             *Voice             `json:"voice,omitempty"`
+	WebAppData        *WebAppData        `json:"web_app_data,omitempty"`
 	MediaGroupID      string             `json:"media_group_id"`
 	ReplyToMessage    *Message           `json:"reply_to_message"`
 	ReplyMarkup       *Keyboard          `json:"reply_markup,omitempty"`
@@ -79,7 +82,7 @@ type Message struct {
 
 // HasAttachment reports whether this message carries downloadable task input.
 func (m *Message) HasAttachment() bool {
-	return len(m.Photo) != 0 || m.Document != nil || m.Video != nil
+	return len(m.Photo) != 0 || m.Document != nil || m.Video != nil || m.Voice != nil
 }
 
 type ForumTopicCreated struct {
@@ -106,6 +109,16 @@ type Document struct {
 
 // Video uses the same download metadata as Document. Thumbnails are not inputs.
 type Video Document
+
+type Voice struct {
+	FileID   string `json:"file_id"`
+	Duration int    `json:"duration"`
+	FileSize int64  `json:"file_size"`
+}
+
+type WebAppData struct {
+	Data string `json:"data"`
+}
 
 type CallbackQuery struct {
 	ID      string   `json:"id"`

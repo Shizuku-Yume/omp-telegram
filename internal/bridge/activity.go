@@ -1,0 +1,95 @@
+package bridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+
+	"omp-telegram/internal/store"
+	"omp-telegram/internal/telegram"
+)
+
+// The adapter only receives a predefined verb and opaque ID. It owns reminder
+// state, expiration and deduplication; no reminder text is used as a command.
+var activityAction = regexp.MustCompile(`^pa:(done|later|cancel|list):([a-f0-9]{16}|[0-9]{1,5})$`)
+
+type activityPage struct {
+	Text string              `json:"text"`
+	Rows [][]telegram.Button `json:"rows"`
+}
+
+func (w *worker) activity(action, id string) (activityPage, error) {
+	ctx, cancel := context.WithTimeout(w.ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, w.b.cfg.ActivityCommand, action, id)
+	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + os.Getenv("HOME"), "PYTHONDONTWRITEBYTECODE=1"}
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return activityPage{}, err
+	}
+	if err = cmd.Start(); err != nil {
+		return activityPage{}, err
+	}
+	data, err := io.ReadAll(io.LimitReader(pipe, 32769))
+	pipe.Close()
+	waitErr := cmd.Wait()
+	var page activityPage
+	if err != nil || waitErr != nil || len(data) > 32768 || json.Unmarshal(data, &page) != nil || page.Text == "" || utf16Length(page.Text) > 4000 || len(page.Rows) > 12 {
+		return activityPage{}, errors.New("invalid activity response")
+	}
+	for _, row := range page.Rows {
+		if len(row) == 0 || len(row) > 4 {
+			return activityPage{}, errors.New("invalid action row")
+		}
+		for _, button := range row {
+			if button.Text == "" || !activityAction.MatchString(button.CallbackData) {
+				return activityPage{}, errors.New("invalid reminder action")
+			}
+		}
+	}
+	return page, nil
+}
+func (w *worker) showActivity(action, id string) {
+	b := w.b
+	p, err := w.activity(action, id)
+	if err != nil {
+		w.say(b.local("Activity is busy. Try /reminders later.", "巡检处理中或未连接。请稍后重试。"))
+		return
+	}
+	if len(p.Rows) == 0 {
+		w.say(p.Text)
+		return
+	}
+	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
+	defer cancel()
+	if _, err = b.tg.Send(ctx, w.key.chat, 0, p.Text, telegram.SendOptions{Keyboard: &telegram.Keyboard{InlineKeyboard: p.Rows}}); err != nil {
+		w.say(b.local("Cannot show reminder buttons. Try /reminders.", "未能显示按钮，请重试 /reminders。"))
+	}
+}
+func (w *worker) handleActivityCallback(in incoming) bool {
+	q := in.callback
+	if !strings.HasPrefix(q.Data, "pa:") {
+		return false
+	}
+	m := q.Message
+	parts := activityAction.FindStringSubmatch(q.Data)
+	if !w.personal() || w.b.cfg.ActivityCommand == "" || parts == nil || q.From.ID != w.key.chat || m == nil || m.From == nil || m.From.ID != w.b.bot.ID || m.Chat.ID != q.From.ID || m.Chat.Type != "private" || m.MessageThreadID != 0 {
+		w.mark(in.id, "ignored")
+		return true
+	}
+	if !w.mark(in.id, store.InboxSubmitted) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(w.ctx, 4*time.Second)
+	defer cancel()
+	_ = w.b.tg.AnswerCallback(ctx, q.ID, "")
+	w.showActivity(parts[1], parts[2])
+	w.mark(in.id, store.InboxDone)
+	return true
+}

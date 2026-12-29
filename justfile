@@ -7,6 +7,10 @@ build:
     echo "Building omp-telegram..."
     go build -o omp-telegram ./cmd/omp-telegram
 
+# Cross-compile the private chat build without modifying the running service.
+arm64:
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w -X main.Version=v0.18.2-personal.1' -o omp-telegram-linux-arm64 ./cmd/omp-telegram
+
 # Format with the module's Go version, matching CI.
 fmt:
     version=$(go list -m -f '{{ "{{.GoVersion}}" }}')

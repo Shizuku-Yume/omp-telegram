@@ -150,6 +150,24 @@ Passing provider credentials is intentional when configured. This is not a sandb
 
 On Linux, native RPC, ACP, model-query, render/export and deletion paths using [`startProcess`](../internal/omp/process_linux.go) receive a dedicated process group and parent-death SIGTERM. The creating OS thread stays locked until `Wait` returns because Linux associates that signal with the creating thread. Their normal shutdown can escalate to killing the owned process group; parent death itself supplies no later SIGKILL escalation. The `/doctor` version probe instead uses direct `exec.CommandContext` and has neither of these process-group/parent-death guarantees. Ignored signals, surviving descendants, escaped groups, and programs clearing parent-death settings require external containment. RPC/ACP stderr is discarded; render path resolution inspects bounded native diagnostics internally. Raw diagnostics are not forwarded to logs or Telegram.
 
+## Personal chat
+
+[`personalSettings`](../internal/config/personal.go) rejects personal options unless explicitly enabled and requires the same single positive ID in both allowlists. [Personal controls](../internal/bridge/personal.go) apply only to the owner's private chat with thread ID zero. An idle worker with an empty queue writes or removes `work-mode` in the data directory before publishing the mode change. Absence selects `/chat` (typing only); `/work` restores progress, respecting `progress_mode = "off"`.
+
+In `/chat`, the idle worker [groups short texts](../internal/bridge/burst.go) of up to 160 characters each, excluding commands, replies, media, multiline text and questions marked with a question mark. It flushes after 800 ms of silence, 2.5 seconds total, six messages or before incompatible input. Telegram timestamps also bound grouping during recovery. Fragments stay pending until `MergePending` saves the newline-joined input under the first inbox ID. A short, unstructured single-part reply can split at blank lines into up to four bubbles (1200 bytes total). Delivery workers share the last successful send time per chat to space subsequent parts of the same inbox item by 300 ms.
+
+[`telegram_social`](../internal/bridge/social.go) exposes reactions and configured speech/sticker actions only. The worker supplies the destination and current message ID, validates actions again and fences asynchronous results by client and generation. `speech_command transcribe FILE` returns text on stdout for the model. `speech_command speak` reads text on stdin and writes Ogg Opus to stdout for Telegram. An uncertain send is not retried automatically.
+
+The [reply keyboard](../internal/telegram/panel.go) launches a static Mini App. Treat `WebAppData` as untrusted: only standalone owner data in the private chat can select `activity`, `reminders`, `chat`, `work`, `model`, `thinking`, `status`, `queue` or `sticker`. Route these through slash handling and ignore other payloads. Never pass raw data to the model or a subprocess.
+
+[`activity_command`](../internal/bridge/activity.go) runs directly with two arguments, `action` and `id`. Initial actions `activity` and `reminders` use an empty ID. Only `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin` and `PYTHONDONTWRITEBYTECODE=1` are passed. The program owns reminder state, expiry and deduplication. It must exit successfully within 3 seconds and emit at most 32 KiB of JSON on stdout, for example:
+
+```json
+{"text":"Review reminders","rows":[[{"text":"Next","callback_data":"pa:list:2"}]]}
+```
+
+`text` requires 1..4000 UTF-16 units. Optional `rows` allows up to 12 rows of 1..4 buttons with nonempty labels. Callback data must match `^pa:(done|later|cancel|list):([a-f0-9]{16}|[0-9]{1,5})$`. Only owner callbacks on this bot's messages in the same private chat can supply the next action and ID. Invalid output or timeout reports failure without replay.
+
 ## Execution workers and RPC
 
 ### Actor ownership and input lanes

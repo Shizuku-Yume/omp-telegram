@@ -1,0 +1,107 @@
+#!/usr/bin/python3.12 -I
+"""Offline Mandarin speech. Run the installed copy, not the source tree."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+ROOT = Path(__file__).resolve().parent
+ENV = ROOT / ".venv"
+if Path(sys.prefix) != ENV:
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    python = str(ENV / "bin/python")
+    os.execv(python, [python, "-I", __file__, *sys.argv[1:]])
+
+# Reserve stdout for the protocol, including during native model initialization.
+output = os.fdopen(os.dup(1), "wb")
+os.dup2(2, 1)
+
+import numpy as np
+import sherpa_onnx as sherpa
+
+FFMPEG = ["/usr/bin/ffmpeg", "-nostdin", "-v", "error", "-xerror", "-threads", "1"]
+RATE = 16000
+
+
+def transcribe(filename):
+    # Pass an open descriptor, not a possibly URL-like filename, to the demuxer.
+    with open(filename, "rb") as source:
+        if os.fstat(source.fileno()).st_size > 8 * 1024 * 1024:
+            sys.exit("Audio exceeds 8 MiB")
+        pcm = subprocess.run([
+            *FFMPEG, "-f", "ogg", "-c:a", "opus", "-i", "pipe:0", "-map", "0:a:0",
+            "-t", "120.1", "-ar", str(RATE), "-ac", "1", "-f", "f32le", "pipe:1",
+        ], stdin=source, stdout=subprocess.PIPE, check=True).stdout
+    samples = np.frombuffer(pcm, dtype=np.float32)
+    if not 0 < samples.size <= 120 * RATE:
+        sys.exit("Expected up to 120 seconds of Ogg Opus audio")
+    model = ROOT / "asr-models"
+    recognizer = sherpa.OfflineRecognizer.from_sense_voice(
+        model=str(model / "model.int8.onnx"), tokens=str(model / "tokens.txt"),
+        num_threads=4, language="auto", use_itn=True,
+    )
+    parts = []
+    while samples.size:
+        # SenseVoice works on short utterances. Cut longer notes at a quiet 40 ms frame.
+        end = samples.size
+        if end > 30 * RATE:
+            frame = RATE // 25
+            tail = samples[22 * RATE:28 * RATE].reshape(-1, frame)
+            quiet = np.argmin(np.mean(tail * tail, axis=1))
+            end = 22 * RATE + quiet * frame + frame // 2
+        stream = recognizer.create_stream()
+        stream.accept_waveform(RATE, samples[:end])
+        recognizer.decode_stream(stream)
+        text = stream.result.text.strip()
+        if text:
+            parts.append(text)
+        samples = samples[end:]
+    if not parts:
+        sys.exit("No speech recognized")
+    output.write((" ".join(parts) + "\n").encode("utf-8"))
+
+
+def speak():
+    data = sys.stdin.buffer.read(2001)
+    if len(data) > 2000:
+        sys.exit("Text exceeds 2000 bytes")
+    text = data.decode("utf-8").strip()
+    if not 0 < len(text) <= 500 or "\0" in text:
+        sys.exit("Expected 1 to 500 UTF-8 characters")
+    model = ROOT / "tts-models"
+    vits = sherpa.OfflineTtsVitsModelConfig(
+        model=str(model / "zh_CN-xiao_ya-medium.onnx"),
+        lexicon=str(model / "lexicon.txt"), tokens=str(model / "tokens.txt"),
+    )
+    config = sherpa.OfflineTtsConfig(
+        model=sherpa.OfflineTtsModelConfig(vits=vits, num_threads=4),
+        rule_fsts=",".join(str(model / f"{name}.fst") for name in ("phone", "date", "number")),
+        max_num_sentences=1,
+    )
+    tts = sherpa.OfflineTts(config)
+    generation = sherpa.GenerationConfig()
+    pcm = bytearray()
+    while text:
+        # Bound inference even for messages without punctuation.
+        end = min(80, len(text))
+        if end < len(text):
+            end = next((i for i in range(end, 39, -1) if text[i - 1] in "。！？；，,.!?;\n "), end)
+        audio = tts.generate(text[:end], generation)
+        text = text[end:].lstrip()
+        pcm.extend(memoryview(np.asarray(audio.samples, dtype=np.float32)).cast("B"))
+    if not pcm:
+        sys.exit("No speech generated")
+    subprocess.run([
+        *FFMPEG, "-f", "f32le", "-ar", str(tts.sample_rate), "-ac", "1", "-i", "pipe:0",
+        "-ar", "48000", "-c:a", "libopus", "-application", "voip", "-b:a", "32k",
+        "-f", "ogg", "pipe:1",
+    ], input=pcm, stdout=output, check=True)
+
+
+if sys.argv[1:] == ["speak"]:
+    speak()
+elif len(sys.argv) == 3 and sys.argv[1] == "transcribe":
+    transcribe(sys.argv[2])
+else:
+    sys.exit("usage: speech transcribe FILE | speech speak")

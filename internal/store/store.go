@@ -1745,7 +1745,7 @@ func (s *Store) CleanupMessages(ctx context.Context, cutoff int64) (CleanupResul
 }
 
 func (s *Store) OutboxAttachmentPaths(ctx context.Context) ([]string, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT path FROM outbox WHERE kind IN ('photo','document') AND path != ''")
+	rows, err := s.DB.QueryContext(ctx, "SELECT path FROM outbox WHERE kind IN ('photo','document','video') AND path != ''")
 	if err != nil {
 		return nil, err
 	}
@@ -1786,7 +1786,7 @@ func (s *Store) cleanupOutboxBatch(ctx context.Context, cutoff int64) (int64, []
 	defer tx.Rollback()
 	// Deliverable metadata and reserved actions keep their source body until settled.
 	const query = "SELECT candidate.id FROM outbox AS candidate WHERE candidate.state IN ('done','sent','failed','uncertain','cancelled') AND NOT (candidate.state='done' AND candidate.message_id>0 AND ((candidate.header_editable=1 AND candidate.header_pending=1) OR candidate.actions_pending IN (1,2))) AND candidate.updated_at<? AND NOT EXISTS (SELECT 1 FROM progress_messages WHERE inbox_id=candidate.inbox_id) AND NOT EXISTS (SELECT 1 FROM final_actions WHERE outbox_id=candidate.id AND consumed=0 AND consumed_by<>0) ORDER BY candidate.id LIMIT ?"
-	rows, err := tx.QueryContext(ctx, "SELECT path FROM outbox WHERE id IN ("+query+") AND kind IN ('photo','document')", cutoff, messageCleanupBatchSize)
+	rows, err := tx.QueryContext(ctx, "SELECT path FROM outbox WHERE id IN ("+query+") AND kind IN ('photo','document','video')", cutoff, messageCleanupBatchSize)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -2274,7 +2274,7 @@ WHERE inbox_id=? AND retired=0`, id)
 }
 
 func (s *Store) EnqueueAttachment(chat, thread int64, kind, path, name, caption string) error {
-	if kind != "photo" && kind != "document" {
+	if kind != "photo" && kind != "document" && kind != "video" {
 		return fmt.Errorf("unsupported attachment kind %q", kind)
 	}
 	now := time.Now().Unix()

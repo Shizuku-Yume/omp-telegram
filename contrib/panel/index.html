@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>快捷面板</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{color-scheme:light dark;--page:var(--tg-theme-secondary-bg-color,light-dark(#eef3f0,#171b20));--paper:var(--tg-theme-bg-color,light-dark(white,#22282d));--ink:var(--tg-theme-text-color,light-dark(#17261f,#f1f4f3));--sub:color-mix(in srgb,var(--ink) 69%,var(--paper));--accent:light-dark(#16654c,#a5dec1)}
+*{box-sizing:border-box}body{background:var(--page);color:var(--ink);font:15px/1.45 system-ui,sans-serif;margin:0}main{max-width:510px;margin:auto;padding:16px 16px calc(18px + env(safe-area-inset-bottom))}h1{font-size:24px;font-weight:650;margin:0 0 16px}h2{font-size:13px;font-weight:500;margin:19px 10px 7px;color:var(--sub)}section{background:var(--paper);border-radius:18px;overflow:hidden}button{display:flex;align-items:center;width:100%;text-align:left;min-height:49px;gap:10px;padding:11px 16px;background:none;border:0;color:inherit;font:inherit;font-weight:550;cursor:pointer}button+button{border-top:1px solid color-mix(in srgb,var(--ink) 8%,transparent)}button:after{content:'›';color:var(--sub);font-size:19px}button:active,button:hover{background:color-mix(in srgb,var(--accent) 11%,transparent)}button:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}small{font-size:12px;color:var(--sub);font-weight:400;margin-left:auto}header{display:grid;grid-template-columns:1fr 1fr;gap:10px}header button{display:block;background:var(--paper);border-radius:16px;border:0;color:var(--accent);font-size:17px}header button:after{content:none}header small{display:block;margin:4px 0 0}footer{font-size:12px;color:var(--sub);text-align:center;padding:16px 6px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>快捷面板</h1>
+<header>
+<button data-action="chat">日常聊天<small>仅显示正在输入</small></button>
+<button data-action="work">工作模式<small>显示进度，随时打断</small></button>
+</header>
+<h2>日程与任务</h2>
+<section>
+<button data-action="reminders">我的提醒<small>完成、推迟或取消</small></button>
+<button data-action="activity">后台活动<small>最近一次运行</small></button>
+<button data-action="queue">任务队列<small>查看或取消排队任务</small></button>
+</section>
+<h2>会话</h2>
+<section>
+<button data-action="model">切换模型<small>选择角色</small></button>
+<button data-action="thinking">思考等级<small>调整推理强度</small></button>
+<button data-action="status">会话状态<small>模型与用量</small></button>
+<button data-action="sticker">贴纸<small>查看可用名称</small></button>
+</section>
+<footer role="status">选择后会返回私聊，结果在聊天中显示。</footer>
+</main>
+<script>
+const app = window.Telegram?.WebApp;
+const footer = document.querySelector('footer');
+if (!app || app.platform === 'unknown') {
+  footer.textContent = '请在 Telegram 私聊发送 /panel，并从键盘打开。';
+  document.querySelectorAll('button').forEach(button => button.disabled = true);
+} else {
+  app.ready(); app.expand();
+  document.querySelector('main').addEventListener('click', event => {
+    const button = event.target.closest('button[data-action]');
+    if (button) app.sendData(button.dataset.action);
+  });
+}
+</script>
+</body>
+</html>

@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 
 // Concurrent execution is required for the attachment ordering probe.
 func realOMPSameAssistantBatch(t *testing.T, binary string) {
-	for _, scenario := range []string{"success", "failure", "stop"} {
+	for _, scenario := range []string{"success", "failure", "stop", "personal-topic"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, err := filepath.Abs(t.TempDir())
 			requireStoreOK(t, err)
@@ -84,19 +85,33 @@ func realOMPSameAssistantBatch(t *testing.T, binary string) {
 			requireStoreOK(t, os.WriteFile(filepath.Join(workspace, "artifact.txt"), []byte("old bytes\n"), 0600))
 			hostSeen := false
 			until := func(ready func() bool) { realOMPBatchUntil(t, w, harness, &hostSeen, ready) }
-			nativeInput(t, w, 1, "/new "+workspace, false)
-			until(func() bool { return w.nativeCatalog.cancel == nil })
-			if w.client == nil {
-				t.Fatal("native runtime failed to start")
+			if scenario == "personal-topic" {
+				w.key.chat = 7
+				w.b.cfg.PersonalChat = true
+				w.b.cfg.ProgressMode = "summary"
+				w.b.cfg.AllowedChats, w.b.cfg.AllowedUsers = []int64{7}, []int64{7}
+				w.handle(topicPersonalInput(t, w, 100, "batch smoke"))
+				w.dispatch()
+			} else {
+				nativeInput(t, w, 1, "/new "+workspace, false)
+				until(func() bool { return w.nativeCatalog.cancel == nil })
+				if w.client == nil {
+					t.Fatal("native runtime failed to start")
+				}
+				nativeInput(t, w, 100, "batch smoke", false)
 			}
-			nativeInput(t, w, 100, "batch smoke", false)
 			until(func() bool {
 				_, err := os.Stat(filepath.Join(workspace, "entered"))
 				return err == nil && hostSeen
 			})
 			// A control operation must complete while the host tool is fenced; it
 			// also gives the asynchronous attachment preparation a chance to run.
-			nativeInput(t, w, 101, "/fast", false)
+			if scenario == "personal-topic" {
+				w.handle(topicPersonalInput(t, w, 101, "/fast"))
+				w.dispatch()
+			} else {
+				nativeInput(t, w, 101, "/fast", false)
+			}
 			deadline := time.Now().Add(300 * time.Millisecond)
 			until(func() bool {
 				return queueState(t, w, 101) == "done" && !w.controlInProgress() && time.Now().After(deadline)
@@ -127,7 +142,14 @@ func realOMPSameAssistantBatch(t *testing.T, binary string) {
 			var snapshot, state string
 			var inbox, chat, thread int64
 			requireStoreOK(t, db.DB.QueryRow("SELECT path,state,inbox_id,chat,thread FROM outbox WHERE kind='document'").Scan(&snapshot, &state, &inbox, &chat, &thread))
-			if state != "pending" || inbox != 0 || chat != -10 || thread != 11 {
+			if scenario == "personal-topic" {
+				var header, body string
+				requireStoreOK(t, db.DB.QueryRow("SELECT header,text FROM outbox WHERE inbox_id=100 AND assistant_body=1").Scan(&header, &body))
+				if body != "batch-complete" || !strings.Contains(header, "bash") || !strings.Contains(header, "telegram_send") || strings.Contains(header, "completed bytes") {
+					t.Fatalf("unexpected native task trace: %q / %q", header, body)
+				}
+			}
+			if state != "pending" || inbox != 0 || chat != w.key.chat || thread != 11 {
 				t.Fatalf("attachment attributed incorrectly: state=%s inbox=%d chat=%d thread=%d", state, inbox, chat, thread)
 			}
 			contents, err := os.ReadFile(snapshot)

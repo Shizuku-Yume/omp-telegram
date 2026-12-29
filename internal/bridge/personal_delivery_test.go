@@ -69,7 +69,7 @@ func TestPersonalPacingIsLocalAndCancellable(t *testing.T) {
 		done := make(chan bool, 1)
 		go func() { done <- pace.wait(ctx, o) }()
 		synctest.Wait()
-		for _, other := range []store.Output{{Chat: 8, InboxID: 42}, {Chat: 7, InboxID: 43}, {Chat: 7, InboxID: 42, HeaderEditable: true}} {
+		for _, other := range []store.Output{{Chat: 8, InboxID: 42}, {Chat: 7, Thread: 11, InboxID: 42}, {Chat: 7, InboxID: 43}, {Chat: 7, InboxID: 42, HeaderEditable: true}} {
 			if !pace.wait(t.Context(), other) || time.Since(start) != 0 {
 				t.Fatal("unrelated message was delayed")
 			}
@@ -78,6 +78,7 @@ func TestPersonalPacingIsLocalAndCancellable(t *testing.T) {
 		if <-done || time.Since(start) != 0 {
 			t.Fatal("cancelled bubble was not released immediately")
 		}
+		pace.sent(store.Output{Chat: 7, Thread: 11, InboxID: 43})
 		if !pace.wait(t.Context(), o) || time.Since(start) != personalBubbleInterval {
 			t.Fatal("next bubble bypassed the send interval")
 		}

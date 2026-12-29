@@ -11,30 +11,19 @@ import (
 func TestPersonalModeScopeAndUI(t *testing.T) {
 	b := &Bridge{cfg: config.Config{PersonalChat: true, DataDir: t.TempDir(), AllowedChats: []int64{22}, AllowedUsers: []int64{22}, ProgressMode: "typing-only"}}
 	w := testWorker(t, &worker{b: b, key: target{chat: 22}, ctx: t.Context()})
-	if !w.casual() || !w.progressHidden() || b.personalChat(-22, 0) || b.personalChat(22, 8) || b.personalChat(23, 0) {
+	if !w.personal() || !w.progressHidden() || b.personalChat(-22, 8) || !b.personalChat(22, 8) || b.personalChat(23, 0) {
 		t.Fatal("casual mode leaked or was disabled")
 	}
 }
 
-func TestPersonalProgressOnlyForCurrentTask(t *testing.T) {
+func TestPersonalProgressFollowsConfiguration(t *testing.T) {
 	w := personalTask(t)
-	w.b.cfg.ProgressMode = "typing-only"
-	fenceBatch(t, w, "call", socialTool)
-	w.event([]byte(`{"type":"host_tool_call","id":"progress-1","toolCallId":"call","toolName":"telegram_social","arguments":{"action":"progress"}}`))
-	if w.progressHidden() || w.casual() {
-		t.Fatal("agent could not enable progress for its task")
-	}
-	w.event([]byte(`{"type":"agent_end"}`))
-	if queueState(t, w, 99) != "uncertain" {
-		t.Fatal("progress alone was mistaken for a reply")
-	}
-	w.beginTask(queued{id: 100, user: 7})
-	if !w.progressHidden() || !w.casual() {
-		t.Fatal("progress leaked into next conversation turn")
-	}
-	w.b.cfg.ProgressMode = "off"
-	if w.b.socialProblem(socialRequest{Action: "progress"}, 7) == "" {
-		t.Fatal("overrode disabled progress")
+	w.key.thread = 11
+	for mode, hidden := range map[string]bool{"off": true, "typing-only": true, "summary": false, "verbose": false} {
+		w.b.cfg.ProgressMode = mode
+		if w.progressHidden() != hidden || !w.personal() {
+			t.Errorf("unexpected progress or chat behavior in %q", mode)
+		}
 	}
 }
 

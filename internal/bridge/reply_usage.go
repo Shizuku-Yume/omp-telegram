@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"omp-telegram/internal/omp"
+	"omp-telegram/internal/telegram"
 )
 
 const (
@@ -65,6 +66,7 @@ func (c *providerUsageCache) save(key providerUsageKey, sample quotaSample) {
 }
 
 type providerUsageState struct {
+	traceHeader    string
 	key            providerUsageKey
 	client         *omp.Client
 	args           [32]byte
@@ -279,7 +281,7 @@ func (w *worker) replyUsageFinished(result operationResult) {
 	if w.b.cfg.StatusBar.Has("final", "quota") && request.target != 0 && request.targetProvider == request.key.provider && w.providerUsage.target == request.target && w.providerUsage.key == request.key {
 		fields := request.baseFields
 		fields.quota = w.providerUsageText(request.key.provider, true)
-		header := w.renderStatusBar("final", fields)
+		header := telegram.RefreshHeader(w.providerUsage.traceHeader, w.renderStatusBar("final", fields))
 		span := w.beginConsumerPhase("store", "set_assistant_header")
 		err := w.b.db.SetAssistantHeader(w.ctx, request.target, header)
 		span.end()

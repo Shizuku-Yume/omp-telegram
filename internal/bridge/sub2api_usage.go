@@ -14,6 +14,7 @@ import (
 
 	"omp-telegram/internal/omp"
 	"omp-telegram/internal/sub2api"
+	"omp-telegram/internal/telegram"
 )
 
 const (
@@ -857,7 +858,7 @@ func (w *worker) publishSub2apiQuota(now time.Time) {
 	if w.b.cfg.StatusBar.Has("final", "quota") && s.target != 0 && w.providerUsage.target == s.target && w.providerUsage.targetProvider == s.provider {
 		fields := w.providerUsage.baseFields
 		fields.quota = w.sub2apiUsageText(s.provider)
-		header := w.renderStatusBar("final", fields)
+		header := telegram.RefreshHeader(w.providerUsage.traceHeader, w.renderStatusBar("final", fields))
 		if err := w.b.db.SetAssistantHeader(w.ctx, s.target, header); err != nil && w.ctx.Err() == nil {
 			w.b.storeLog.Error("provider usage header update failed", "event", "assistant_header_update_failed", "error_kind", "persistence")
 		}

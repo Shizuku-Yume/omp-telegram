@@ -2078,7 +2078,7 @@ func (f *fakeHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 		case <-time.After(20 * time.Millisecond):
 			result = []telegram.Update{}
 		}
-	case "sendMessage", "editMessageText":
+	case "sendMessage", "sendRichMessage", "editMessageText":
 		f.mu.Lock()
 		f.messages = append(f.messages, req)
 		id := len(f.messages)

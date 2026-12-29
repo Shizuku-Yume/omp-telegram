@@ -37,7 +37,7 @@ const (
 )
 
 // SendVoice reads the private speech helper's Ogg Opus output, not a model-supplied path.
-func (c *Client) SendVoice(ctx context.Context, chatID int64, file *os.File) error {
+func (c *Client) SendVoice(ctx context.Context, chatID, threadID int64, file *os.File) error {
 	var header [36]byte
 	if _, err := file.ReadAt(header[:], 0); err != nil || string(header[:4]) != "OggS" || header[26] != 1 || string(header[28:]) != "OpusHead" {
 		return errors.New("telegram: expected Ogg Opus voice")
@@ -45,10 +45,10 @@ func (c *Client) SendVoice(ctx context.Context, chatID int64, file *os.File) err
 	if _, err := file.Seek(0, 0); err != nil {
 		return err
 	}
-	return c.uploadPersonal(ctx, chatID, file, "sendVoice", "voice", "voice.ogg", MaxVoiceBytes)
+	return c.uploadPersonal(ctx, chatID, threadID, file, "sendVoice", "voice", "voice.ogg", MaxVoiceBytes)
 }
 
-func (c *Client) SendSticker(ctx context.Context, chatID int64, path string) error {
+func (c *Client) SendSticker(ctx context.Context, chatID, threadID int64, path string) error {
 	file, err := openUpload(path, "sticker", maxStickerBytes)
 	if err != nil {
 		return err
@@ -58,12 +58,12 @@ func (c *Client) SendSticker(ctx context.Context, chatID int64, path string) err
 	if _, err := file.ReadAt(header[:], 0); err != nil || string(header[:4]) != "RIFF" || string(header[8:]) != "WEBP" {
 		return errors.New("telegram: expected WebP sticker")
 	}
-	return c.uploadPersonal(ctx, chatID, file, "sendSticker", "sticker", "sticker.webp", maxStickerBytes)
+	return c.uploadPersonal(ctx, chatID, threadID, file, "sendSticker", "sticker", "sticker.webp", maxStickerBytes)
 }
 
-func (c *Client) uploadPersonal(ctx context.Context, chatID int64, file *os.File, method, field, name string, limit int64) error {
+func (c *Client) uploadPersonal(ctx context.Context, chatID, threadID int64, file *os.File, method, field, name string, limit int64) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, _, err := c.upload(ctx, file, chatID, 0, method, field, name, "", 0, limit, &Message{})
+	_, _, err := c.upload(ctx, file, chatID, threadID, method, field, name, "", 0, limit, &Message{})
 	return err
 }

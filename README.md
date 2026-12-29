@@ -179,7 +179,7 @@ After changing configuration or its environment, restart the service. For backgr
 
 ## Personal chat
 
-`telegram.personal_chat` defaults to `false`. To enable it, edit the existing `[telegram]` section, keeping your token. Replace both example IDs with your own positive Telegram user ID. Each list must contain only that ID. Personal controls apply only to the ordinary private chat, outside topics.
+`telegram.personal_chat` defaults to `false`. Enable it for your ordinary private chat and its private topics only. Keep the token in the existing `[telegram]` section and replace both example IDs with your own positive Telegram user ID. Each list must contain only that ID.
 
 ```toml
 [telegram]
@@ -189,7 +189,10 @@ allowed_chats = [123456789]
 ```
 
 - Chat normally. The agent can react to your message, send stickers or speak when configured. It can separate short messages with blank lines. The bridge can combine up to six consecutive short inputs when idle.
-- Progress is quiet by default. The agent can show it for the current task unless `progress_mode = "off"`. The next task starts quietly. The menu keeps model, thinking, stop and session controls; `/panel` is optional.
+- The default chat keeps its existing session. Use `/new` or `/resume` if needed. In a new nonzero private topic, the first ordinary text or attachment starts a session in `storage.workspace_root` without renaming the topic. Use `/new <path>` first for a different workspace. Closed sessions stay closed.
+- Each topic has its own queue and session. Set `max_workers` separately under `[worker]` for the number of simultaneous OMP processes. Different topics can share files in the same workspace.
+- While a task runs, ordinary text steers it. Queue a separate task with `/followup <message>` or send `/followup` and reply directly to the ForceReply prompt. Stopping the current Telegram draft interrupts that task and keeps the queue. `/stop` also clears the queue. `/panel` is optional.
+- `summary` and `verbose` show drafts automatically. No manual progress switch is needed. `typing-only` keeps just the typing indicator; `off` disables both. See [Progress UI](#progress-ui).
 
 These optional `[telegram]` keys default to empty and require personal chat. Use trusted executables with absolute paths.
 
@@ -210,6 +213,7 @@ The supplied Chinese Xiao Ya voice uses **non-commercial-only training data**. O
 2. For a private chat, open the bot and press **Start**. To enable [private chat topics](https://core.telegram.org/api/forum#bot-forums), open the [BotFather Mini App](https://t.me/BotFather?startapp), not the `/mybots` chat menu. Under **My Bots**, select your bot and go to **Bot Settings** → **Threads Settings**:
    - Turn **Threaded Mode** on.
    - Leave **Disallow users to create new threads** off so you can create topics yourself.
+   - Alternatively, the bot administrator can use `setMySettings` with `has_topics_enabled = true`, `allows_users_to_create_topics = true` and, for a topic sidebar, `has_topic_sidebar = true`. The bridge does not change these Telegram settings.
 3. For group topics, add the bot to a topic-enabled group. In groups, ensure the bot receives ordinary messages, not only commands. BotFather's `/setprivacy` setting or suitable administrator permissions may be required.
 4. Obtain your numeric user and chat IDs using a Bot API client you control. Do not give the bot token to an ID lookup website.
 
@@ -221,7 +225,7 @@ Set the variables referenced by the configuration, then validate and start the s
 export OMP_TELEGRAM_BOT_TOKEN='your-bot-token'
 export OMP_TELEGRAM_ALLOWED_USERS=123456789
 export OMP_TELEGRAM_ALLOWED_CHATS=123456789
-# Optional: off, summary, or verbose.
+# Optional: off, typing-only, summary, or verbose.
 export OMP_TELEGRAM_PROGRESS_MODE=summary
 
 ~/tool/omp-telegram/omp-telegram --check
@@ -281,7 +285,7 @@ A named workspace is created when it does not exist. Existing files are not copi
 | `/lang [en\|zh]` | Show the global Bridge interface language, or switch it to English or Chinese for all chats and topics. |
 | `/help [command]` | Show Bridge commands and the running version (`-v`). Try `/help goal`, `/help /goal` or `/help reload` for one command. |
 
-On a topic's first session, the bridge attempts to use the workspace name as its title, adding `[thread ID]` for a known duplicate in the same chat. A successful `/title` prevents this automatic rename, including after worker recreation or restart. For a title set before this protection was introduced, repeat `/title` once after upgrading. Telegram cannot provide a complete topic list, so unobserved or manually renamed titles may cause missed collisions or unnecessary suffixes. Other topics are not renamed.
+Outside personal mode, the bridge tries to name a topic after its first session's workspace, adding `[thread ID]` for a known duplicate in the same chat. A successful `/title` prevents this automatic rename, including after worker recreation or restart. For a title set before this protection was introduced, repeat `/title` once after upgrading. Telegram cannot provide a complete topic list, so unobserved or manually renamed titles may cause missed collisions or unnecessary suffixes. Other topics are not renamed.
 
 Use `/title Trading research` inside the topic to rename. No OMP session is required, and a running task is not interrupted. The reply reports Bot API acceptance or failure, not whether clients display the new title; synchronization is not guaranteed ([upstream issue](https://github.com/tdlib/telegram-bot-api/issues/915)). If another rename is pending, wait and retry. In supergroups, the bot needs administrator status and `can_manage_topics`, unless it created a non-General topic. General always requires these permissions.
 
@@ -501,11 +505,15 @@ When OMP reports TODOs, `summary` and `verbose` show `▶` in progress first, th
 
 Everyone in the conversation can see task text, including pending and closed tasks. For counts only, use `summary` with `show_todo = false` under `[telegram]`. `verbose` always shows the list.
 
-Set `show_thinking = true` under `[telegram]` to show **Thinking...** and any provider-marked summaries or titles. For short live titles instead of summaries on supported Claude models, also set `thinkingTitles: true` in OMP settings. Without an explicit marker, only the phase appears. Everyone in the conversation can see the preview. This does not change `/thinking` or add text to formal replies.
+Set `show_thinking = true` under `[telegram]` to show **Thinking...** and any provider-marked summaries or titles. For short live titles instead of summaries on supported Claude models, also set `thinkingTitles: true` in OMP settings. Without an explicit marker, only the phase appears. Everyone in the conversation can see the preview. This does not change `/thinking`.
 
 The preview drops older lines to fit `thinking_max_length`. If the newest line alone exceeds the limit, only its end is shown. The preview clears when output or a tool call begins.
 
-Progress appears after about three seconds and includes **Stop | Follow-up** in one row. **Stop** cancels the current task; **Follow-up** opens a reply prompt without pausing or steering it. With the `status` field selected, its **⚙️** marker shares the first line with available status fields. `/stop` also clears waiting tasks. Progress updates and cleanup are best-effort and do not delay formal replies. `progress_mode = "off"` and `"typing-only"` create neither button.
+**Personal chat.** Telegram drafts preview the reply. Rich Messages can fold task details above the answer: elapsed time, tool actions and outcomes, subagent updates when available, TODOs, retries, compaction, enabled public summaries and available status or usage fields. Ordinary chat gets no empty details section. Details can remain in the final message; raw reasoning and verbose tool payloads stay out of it.
+
+Drafts expire and do not survive a restart. If Telegram rejects rich formatting, the bridge can use ordinary drafts or messages. If drafts are unsupported, it falls back to the editable preview below. Completed answers go through the durable delivery queue even with progress disabled. An uncertain send is not repeated in another format.
+
+**Standard editable preview.** Progress appears after about three seconds and includes **Stop | Follow-up** in one row. **Stop** cancels the current task; **Follow-up** opens a reply prompt without pausing or steering it. With the `status` field selected, its **⚙️** marker shares the first line with available status fields. `/stop` also clears waiting tasks. Progress updates and cleanup are best-effort and do not delay formal replies. `progress_mode = "off"` and `"typing-only"` create neither button.
 
 Steer input updates the current preview without restarting OMP. A frozen preview is removed only after all corresponding reply parts are delivered. Failed or uncertain delivery preserves that preview, even if another Steer arrives. Progress cleanup never deletes formal replies.
 
@@ -725,7 +733,7 @@ Logs are written to stderr; use your process manager for storage and rotation. P
 
 - [ ] **Undo/rewind and redo.** Native tree navigation is available, but safe input identification, durable rewind and active steer cancellation remain unresolved. Track [#53](https://github.com/fcying/omp-telegram/issues/53). Rewinding conversation context would not undo file changes or other external side effects.
 - [ ] **Reuse the OMP process after Stop.** Requires reliable upstream cancellation. For now, Stop retires the process while preserving its session.
-- [ ] **Active-task input routing.** Evaluate routing ordinary messages according to OMP's effective `steeringTarget`, `/steer <message>` directly to the active task, `/followup <message>` to the queue, and `/btw <question>` to a separate side conversation. Obtain the effective setting once when each OMP process starts; later changes would take effect on process restart. The bridge currently treats ordinary messages as steers. RPC does not yet expose the effective setting or equivalent CLI routing. Track [OMP PR #23423](https://github.com/can1357/oh-my-pi/pull/23423); its proposed RPC `aside` delivers input to the main task at a step boundary, so it is not equivalent to the CLI side conversation. Reassess when upstream provides the required support.
+- [ ] **Honor OMP's `steeringTarget` and support explicit `/steer`.** Ordinary text already steers, `/followup` queues work and `/btw` asks a separate question. RPC does not expose the effective setting. Track [OMP PR #23423](https://github.com/can1357/oh-my-pi/pull/23423); its proposed `aside` delivers input to the main task at a step boundary, unlike a CLI side conversation.
 - [ ] **Scheduled monitoring.** [Personal chat](#personal-chat) can display activity and manage reminders through an external program. Neither this integration nor bounded loops provide a persistent scheduler. Upstream closed [#2763](https://github.com/can1357/oh-my-pi/issues/2763) as not planned. The bridge will not implement a separate scheduler.
 - [ ] **Next-message suggestions.** After upstream RPC support is merged and released, integrate OMP's suggested next messages into Telegram conversations. Track [OMP PR #18659](https://github.com/can1357/oh-my-pi/pull/18659); the Telegram interaction and final RPC contract remain to be determined.
 

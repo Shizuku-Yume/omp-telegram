@@ -134,7 +134,7 @@ func (w *worker) rejectVoice(in incoming) bool {
 	if in.msg.Voice == nil {
 		return false
 	}
-	if !w.personal() {
+	if !w.personalInput(in.msg) {
 		w.mark(in.id, "ignored")
 		return true
 	}

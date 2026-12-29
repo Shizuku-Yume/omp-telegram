@@ -128,6 +128,9 @@ func (w *worker) finishReplyWithStatus(round bool) {
 		kind = "intermediate"
 	}
 	native := connected && w.statusNeedsNative(kind)
+	if w.personal() && !w.progressHidden() && !w.traceActive() && w.progress.Trace.publicSummary == "" && !w.research.root {
+		native = false
+	}
 	git := !round && w.b.cfg.StatusBar.Has("final", "git")
 	hasBody := w.hasAssistantBody() || w.research.root && w.replyStatus.roundStatusOutboxID != 0
 	if !w.taskActive() || !hasBody || w.ctx.Err() != nil || !native && !git {

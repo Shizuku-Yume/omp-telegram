@@ -29,10 +29,10 @@ func personalBubbles(parts []string) []string {
 
 // ClaimNextOutput fences concurrent sends within a conversation, but the
 // next bubble can be claimed by another delivery worker. Keep only the last
-// successful send per allowlisted private chat, never the message itself.
+// successful send per private topic, never the message itself.
 type personalDeliveryPace struct {
 	mu   sync.Mutex
-	last map[int64]bubbleReceipt
+	last map[target]bubbleReceipt
 }
 
 type bubbleReceipt struct {
@@ -44,9 +44,9 @@ func (p *personalDeliveryPace) sent(o store.Output) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.last == nil {
-		p.last = make(map[int64]bubbleReceipt)
+		p.last = make(map[target]bubbleReceipt)
 	}
-	p.last[o.Chat] = bubbleReceipt{o.InboxID, time.Now()}
+	p.last[target{o.Chat, o.Thread}] = bubbleReceipt{o.InboxID, time.Now()}
 }
 
 func (p *personalDeliveryPace) wait(ctx context.Context, o store.Output) bool {
@@ -55,7 +55,7 @@ func (p *personalDeliveryPace) wait(ctx context.Context, o store.Output) bool {
 		return ctx.Err() == nil
 	}
 	p.mu.Lock()
-	last := p.last[o.Chat]
+	last := p.last[target{o.Chat, o.Thread}]
 	p.mu.Unlock()
 	if last.inbox != o.InboxID {
 		return ctx.Err() == nil

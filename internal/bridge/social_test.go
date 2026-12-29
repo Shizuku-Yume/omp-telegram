@@ -23,6 +23,7 @@ func TestSocialRequestBoundaries(t *testing.T) {
 		`{"action":"react","value":"👍👍"}`,
 		`{"action":"react","value":"paid"}`,
 		`{"action":"delete"}`,
+		`{"action":"progress"}`,
 	} {
 		if r, ok := parseSocial([]byte(raw)); ok && b.socialProblem(r, 9) == "" {
 			t.Errorf("accepted unsafe request %s", raw)
@@ -58,6 +59,7 @@ func personalTask(t *testing.T) *worker {
 
 func TestSocialReactionTargets(t *testing.T) {
 	w := personalTask(t)
+	w.key.thread = 11
 	old := http.DefaultTransport
 	defer func() { http.DefaultTransport = old }()
 	var ids []int64

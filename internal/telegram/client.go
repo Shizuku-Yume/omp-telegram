@@ -65,6 +65,7 @@ type Message struct {
 	From              *User              `json:"from"`
 	Chat              Chat               `json:"chat"`
 	Text              string             `json:"text"`
+	RichMessage       json.RawMessage    `json:"rich_message,omitempty"`
 	Caption           string             `json:"caption"`
 	Photo             []PhotoSize        `json:"photo"`
 	Document          *Document          `json:"document"`
@@ -127,10 +128,17 @@ type CallbackQuery struct {
 	Data    string   `json:"data"`
 }
 
+type MessageGenerationStopped struct {
+	Chat            Chat  `json:"chat"`
+	MessageThreadID int64 `json:"message_thread_id,omitempty"`
+	DraftID         int64 `json:"draft_id"`
+}
+
 type Update struct {
-	UpdateID      int64          `json:"update_id"`
-	Message       *Message       `json:"message"`
-	CallbackQuery *CallbackQuery `json:"callback_query"`
+	Stopped       *MessageGenerationStopped `json:"stopped_message_generation,omitempty"`
+	UpdateID      int64                     `json:"update_id"`
+	Message       *Message                  `json:"message"`
+	CallbackQuery *CallbackQuery            `json:"callback_query"`
 }
 
 type DisabledButton struct{}
@@ -368,7 +376,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error)
 	var updates []Update
 	err := c.call(ctx, "getUpdates", map[string]any{
 		"offset": offset, "timeout": 30,
-		"allowed_updates": []string{"message", "callback_query"},
+		"allowed_updates": []string{"message", "callback_query", "stopped_message_generation"},
 	}, &updates, true)
 	return updates, err
 }
@@ -475,6 +483,9 @@ func utf16Len(s string) int {
 // Such messages are retried as plain text, so a conversion quirk never
 // swallows the reply.
 func parseEntitiesError(err error) bool {
+	if DeliveryUncertain(err) {
+		return false
+	}
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Code != http.StatusBadRequest {
 		return false
@@ -507,6 +518,9 @@ func sendWithReplyFallback(logger *slog.Logger, chatID, threadID int64, options 
 }
 
 func replyRejected(err error) bool {
+	if DeliveryUncertain(err) {
+		return false
+	}
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr != nil && apiErr.Code == http.StatusBadRequest && replyTargetNotFound(apiErr.Description)
 }

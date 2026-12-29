@@ -31,9 +31,13 @@ type textBurst struct {
 
 func burstText(in incoming) bool {
 	m := in.msg
-	if in.callback != nil || m == nil || m.From == nil || m.Chat.Type != "private" || m.MessageThreadID != 0 ||
-		m.ReplyToMessage != nil || m.ExternalReply != nil || m.Quote != nil || m.WebAppData != nil ||
+	if in.callback != nil || m == nil || m.From == nil || m.Chat.Type != "private" || m.From.ID != m.Chat.ID ||
+		m.ExternalReply != nil || m.Quote != nil || m.WebAppData != nil ||
 		m.HasAttachment() || m.MediaGroupID != "" || m.Caption != "" || m.ForumTopicCreated != nil || m.ForumTopicEdited != nil {
+		return false
+	}
+	// Telegram can attach the topic creation message to ordinary topic input.
+	if reply := m.ReplyToMessage; reply != nil && (m.MessageThreadID == 0 || reply.MessageID != m.MessageThreadID || reply.ForumTopicCreated == nil) {
 		return false
 	}
 	text := strings.TrimSpace(m.Text)
@@ -52,7 +56,7 @@ func (b *textBurst) add(in incoming, now time.Time) bool {
 		first := b.first.msg
 		// Telegram timestamps have second precision. Also check them so a
 		// recovered backlog cannot collapse messages sent minutes apart.
-		if !now.Before(b.deadline) || m.From.ID != first.From.ID || m.Chat.ID != first.Chat.ID ||
+		if !now.Before(b.deadline) || m.From.ID != first.From.ID || m.Chat.ID != first.Chat.ID || m.MessageThreadID != first.MessageThreadID ||
 			m.Date < b.lastDate || m.Date-b.lastDate > 1 || m.Date-first.Date > 3 {
 			return false
 		}
@@ -74,7 +78,7 @@ func (b *textBurst) add(in incoming, now time.Time) bool {
 }
 
 func (w *worker) receiveInput(b *textBurst, in incoming) {
-	if w.casual() && !w.taskActive() && !w.sessionControlBusy() && !w.hasRuntimeConfirmation() &&
+	if w.personal() && !w.taskActive() && !w.sessionControlBusy() && !w.hasRuntimeConfirmation() &&
 		w.autoSessionName == nil && !w.autoSessionNameReady && w.workspaceMove == nil &&
 		len(w.queue) == 0 && len(w.albums) == 0 && b.add(in, time.Now()) {
 		if len(b.parts) == burstParts {

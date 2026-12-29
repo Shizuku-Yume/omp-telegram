@@ -10,6 +10,18 @@ import (
 )
 
 func TestPersonalUploadsUseNativeFieldsAndRejectUnsafeFiles(t *testing.T) {
+	for _, thread := range []int64{0, 11} {
+		t.Run(fmt.Sprint(thread), func(t *testing.T) {
+			testPersonalUploads(t, thread)
+		})
+	}
+}
+
+func testPersonalUploads(t *testing.T, thread int64) {
+	wantThread := ""
+	if thread != 0 {
+		wantThread = fmt.Sprint(thread)
+	}
 	voice := make([]byte, 28)
 	copy(voice, "OggS")
 	voice[26] = 1
@@ -34,7 +46,7 @@ func TestPersonalUploadsUseNativeFieldsAndRejectUnsafeFiles(t *testing.T) {
 		}
 		defer file.Close()
 		data, err := io.ReadAll(file)
-		if err != nil || string(data) != string(expected) || r.FormValue("chat_id") != "7" || r.FormValue("message_thread_id") != "" || header.Filename == "private-name.webp" {
+		if err != nil || string(data) != string(expected) || r.FormValue("chat_id") != "7" || r.FormValue("message_thread_id") != wantThread || header.Filename == "private-name.webp" {
 			t.Errorf("unexpected personal upload %q %q %v", header.Filename, data, err)
 		}
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":9}}`)
@@ -43,13 +55,13 @@ func TestPersonalUploadsUseNativeFieldsAndRejectUnsafeFiles(t *testing.T) {
 	if err := os.WriteFile(path, sticker, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendSticker(t.Context(), 7, path); err != nil {
+	if err := client.SendSticker(t.Context(), 7, thread, path); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(path, path+".link"); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendSticker(t.Context(), 7, path+".link"); err == nil {
+	if err := client.SendSticker(t.Context(), 7, thread, path+".link"); err == nil {
 		t.Fatal("accepted a sticker symlink")
 	}
 	f, err := os.CreateTemp(t.TempDir(), "voice")
@@ -60,13 +72,13 @@ func TestPersonalUploadsUseNativeFieldsAndRejectUnsafeFiles(t *testing.T) {
 	if _, err := f.Write(voice); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendVoice(t.Context(), 7, f); err != nil {
+	if err := client.SendVoice(t.Context(), 7, thread, f); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.WriteAt([]byte("not Opus"), 28); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendVoice(t.Context(), 7, f); err == nil {
+	if err := client.SendVoice(t.Context(), 7, thread, f); err == nil {
 		t.Fatal("uploaded non-Opus output")
 	}
 }

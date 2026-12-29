@@ -179,7 +179,7 @@ deny = ["OMP_TELEGRAM_BOT_TOKEN", "SOME_API_KEY"]
 
 ## 个人聊天
 
-`telegram.personal_chat` 默认为 `false`. 启用时修改已有的 `[telegram]` 段, 保留 token, 将两处示例 ID 都换成自己的 Telegram 用户 ID. 两个列表都只能包含这同一个正整数. 个人聊天功能仅用于普通私聊, 不适用于 topic.
+`telegram.personal_chat` 默认为 `false`. 启用后仅允许你本人的普通私聊和私聊话题. 修改已有的 `[telegram]` 段, 保留 token, 将两处示例 ID 都换成自己的 Telegram 用户 ID. 两个列表都只能包含这同一个正整数.
 
 ```toml
 [telegram]
@@ -189,7 +189,10 @@ allowed_chats = [123456789]
 ```
 
 - 直接聊天即可. Agent 可以用表情回应当前消息, 用空行把简短回复分成几条, 也可以在配置后发送语音或贴纸. 空闲时, bot 可将连续发来的最多 6 条短消息合并为一次提问.
-- 默认不显示任务进度. 除非设置了 `progress_mode = "off"`, Agent 可按需开启本次任务的进度, 下次自动恢复安静. 菜单保留模型、思考等级、停止和会话控制, `/panel` 是可选管理入口.
+- 默认对话保留原会话绑定, 需要时用 `/new` 或 `/resume`. 在 ID 非零的新私聊话题中, 首条普通文字或附件会自动在 `storage.workspace_root` 创建会话, 保留话题名. 如需其他工作目录, 先发 `/new <path>`. 已关闭的会话不会自动重开.
+- 各话题的队列和会话相互独立. 在 `[worker]` 下单独设置 `max_workers`, 限制同时连接的 OMP 进程数. 不同话题仍可共用同一工作目录中的文件.
+- 任务运行时, 普通文字作为 steer 指导当前任务. 要单独排队, 发 `/followup <message>`, 或发 `/followup` 后直接回复 bot 的 ForceReply 提示. 停止当前 Telegram 草稿会中断该任务并保留队列, `/stop` 还会清空队列. `/panel` 是可选管理入口.
+- `summary` 和 `verbose` 自动显示草稿, 无需手动开启进度. `typing-only` 仅保留输入提示, `off` 两者都关闭. 见[进度界面](#进度界面).
 
 以下 `[telegram]` 选项默认为空, 仅在开启个人聊天后可配置. 可执行程序须可信且使用绝对路径.
 
@@ -210,6 +213,7 @@ allowed_chats = [123456789]
 2. 私聊时打开 bot 并点击 **Start**. 如需启用[私聊话题](https://core.telegram.org/api/forum#bot-forums), 请打开 [BotFather 小程序](https://t.me/BotFather?startapp), 不要使用 `/mybots` 聊天菜单. 在 **My Bots** 中选中你的 bot, 进入 **Bot Settings** → **Threads Settings**:
    - 开启 **Threaded Mode**.
    - 保持 **Disallow users to create new threads** 关闭, 否则你无法手动创建话题.
+   - Bot 管理者也可通过 `setMySettings` 设置 `has_topics_enabled = true` 和 `allows_users_to_create_topics = true`. 如需话题侧栏, 再设 `has_topic_sidebar = true`. Bridge 不修改这些 Telegram 设置.
 3. 使用群组话题时, 将 bot 加入已启用话题的群组. 群组中的 bot 必须能收到普通消息, 不只是命令. 可能需要通过 BotFather 的 `/setprivacy` 设置或授予合适的管理员权限.
 4. 使用自己控制的 Bot API 客户端获取数字 user ID 和 chat ID. 不要把 bot token 交给第三方 ID 查询网站.
 
@@ -221,7 +225,7 @@ allowed_chats = [123456789]
 export OMP_TELEGRAM_BOT_TOKEN='your-bot-token'
 export OMP_TELEGRAM_ALLOWED_USERS=123456789
 export OMP_TELEGRAM_ALLOWED_CHATS=123456789
-# Optional: off, summary, or verbose.
+# Optional: off, typing-only, summary, or verbose.
 export OMP_TELEGRAM_PROGRESS_MODE=summary
 
 ~/tool/omp-telegram/omp-telegram --check
@@ -281,7 +285,7 @@ export OMP_TELEGRAM_PROGRESS_MODE=summary
 | `/lang [en\|zh]` | 查看全局 Bridge 界面语言, 或将所有私聊和 topic 统一切换为英文或中文. |
 | `/help [command]` | 查看 Bridge 命令和当前版本 (与 `-v` 一致). 用 `/help goal`, `/help /goal` 或 `/help reload` 查看单个命令的用法. |
 
-Topic 的首次 session 会尝试使用 workspace 名称作为标题, 与同一 chat 中已知名称重复时添加 `[thread ID]`. 成功执行 `/title` 后不会再被自动命名覆盖, worker 重建或重启后仍有效. 对于引入此保护前设置的标题, 升级后请再执行一次 `/title`. Telegram 不提供完整 Topic 列表, 未观察到或手动改名的标题可能导致漏判冲突或保留不必要的后缀. 不会重命名其他 Topic.
+未启用个人聊天时, Bridge 会尝试用首次 session 的 workspace 名称作为 topic 标题, 与同一 chat 中已知名称重复时添加 `[thread ID]`. 成功执行 `/title` 后不会再被自动命名覆盖, worker 重建或重启后仍有效. 对于引入此保护前设置的标题, 升级后请再执行一次 `/title`. Telegram 不提供完整 Topic 列表, 未观察到或手动改名的标题可能导致漏判冲突或保留不必要的后缀. 不会重命名其他 Topic.
 
 在要改名的 topic 内使用 `/title Trading research`. 不需要 OMP session, 也不会打断正在运行的任务. 回执仅报告 Bot API 接受或失败, 不表示客户端已显示新标题; 不保证同步 ([上游问题](https://github.com/tdlib/telegram-bot-api/issues/915)). 如果另一次改名尚未完成, 请等待后重试. 在 supergroup 中, bot 需要管理员身份及 `can_manage_topics` 权限, 但它自己创建的非 General topic 除外. General 始终需要这些权限.
 
@@ -500,11 +504,15 @@ Extensions 仍独立支持基于 questions 的 `ui.askDialog` 和 `set_ask_dialo
 
 对话内所有人都能看到任务正文, 包括待办和已结束的任务. 如需只显示计数, 请使用 `summary` 并在 `[telegram]` 下设置 `show_todo = false`. `verbose` 始终显示列表.
 
-在 `[telegram]` 下设置 `show_thinking = true`, 收到思考事件时显示 **正在思考...** 和模型服务明确标记的摘要或标题. 使用支持此功能的 Claude 模型时, 还可在 OMP 设置中启用 `thinkingTitles: true`, 用实时短标题代替摘要. 没有明确标记时只显示思考阶段. 能查看对话的人都能看到预览. 此选项不改变 `/thinking` 等级, 也不向正式回复添加内容.
+在 `[telegram]` 下设置 `show_thinking = true`, 收到思考事件时显示 **正在思考...** 和模型服务明确标记的摘要或标题. 使用支持此功能的 Claude 模型时, 还可在 OMP 设置中启用 `thinkingTitles: true`, 用实时短标题代替摘要. 没有明确标记时只显示思考阶段. 能查看对话的人都能看到预览. 此选项不改变 `/thinking` 等级.
 
 超出 `thinking_max_length` 时, 预览从顶部整行移除旧内容. 只有最新一行本身超限时才截取该行末尾. 开始输出正文或调用工具时清空预览.
 
-Progress 延迟约三秒显示, 同一行带有 **Stop | Follow-up** 按钮. **Stop** 中止当前任务; **Follow-up (后续输入)** 打开回复提示, 不暂停也不 steer 当前任务. 选择 `status` 字段后, **⚙️** 标记与可用状态字段位于同一首行. `/stop` 还会清空等待任务. 进度更新和清理属于尽力而为, 不延迟正式回复. `progress_mode = "off"` 和 `"typing-only"` 时两个按钮都不创建.
+**个人聊天.** Telegram 草稿预览回复. Rich Message 可在正文上方折叠显示耗时, 工具操作和结果状态, 可用的子代理进度, TODO, 重试, 上下文压缩, 已启用的公开摘要以及可用的状态和用量字段. 普通闲聊不会显示空详情. 正式消息可保留详情, 不包含原始推理或 `verbose` 的原始工具参数和输出.
+
+草稿会过期, 重启后不恢复. Telegram 明确拒绝富文本格式时可降级为普通草稿或消息. 不支持草稿时改用下述可编辑预览. 即使关闭进度, 正式回复仍通过持久化投递队列发送. 发送结果不确定时不会换格式重发.
+
+**原版可编辑预览.** Progress 延迟约三秒显示, 同一行带有 **Stop | Follow-up** 按钮. **Stop** 中止当前任务; **Follow-up (后续输入)** 打开回复提示, 不暂停也不 steer 当前任务. 选择 `status` 字段后, **⚙️** 标记与可用状态字段位于同一首行. `/stop` 还会清空等待任务. 进度更新和清理属于尽力而为, 不延迟正式回复. `progress_mode = "off"` 和 `"typing-only"` 时两个按钮都不创建.
 
 Steer 输入更新当前预览, 不重启 OMP. 已冻结的预览只在对应正式回复的所有分片都送达后才清理. 交付失败或不确定时保留预览, 后续 Steer 也不会绕过此保护. 进度清理不会删除正式回复.
 
@@ -724,7 +732,7 @@ Bridge 数据保存在 `<storage.data_dir>/omp-telegram.db`, 包括已接受的 
 
 - [ ] **Undo/rewind 和 redo.** 原生树导航已经可用, 但安全的输入身份关联, 持久化回退和活动 steer 撤销仍未解决. 跟踪 [#53](https://github.com/fcying/omp-telegram/issues/53). 对话上下文回退不会撤销文件修改或其他外部副作用.
 - [ ] **Stop 后复用 OMP 进程.** 等待上游提供可靠的取消机制. 目前 Stop 会退役进程, 保留 session.
-- [ ] **任务运行时的输入路由.** 评估让普通消息遵循 OMP 实际生效的 `steeringTarget`, 用 `/steer <message>` 直接指导当前任务, 用 `/followup <message>` 排队, 用 `/btw <question>` 发起独立侧问. 每个 OMP 进程启动时获取一次实际生效的设置; 之后的配置变更在进程重启后生效. Bridge 目前将普通消息作为 steer 发送. RPC 尚未暴露实际生效的设置或等价的 CLI 路由能力. 跟踪 [OMP PR #23423](https://github.com/can1357/oh-my-pi/pull/23423); 该 PR 的 RPC `aside` 在 step 边界将输入交给主任务, 与 CLI 独立侧问并不等价. 等上游提供所需支持后再评估.
+- [ ] **遵循 OMP 的 `steeringTarget` 并支持显式 `/steer`.** 普通文字已作为 steer 发送, `/followup` 排队, `/btw` 发起独立侧问. RPC 尚未暴露实际生效的设置. 跟踪 [OMP PR #23423](https://github.com/can1357/oh-my-pi/pull/23423); 其中的 `aside` 在 step 边界将输入交给主任务, 与 CLI 独立侧问不同.
 - [ ] **定时监控.** [个人聊天](#个人聊天) 可通过外部程序查看活动和管理提醒. 此功能和有上限的循环都不提供持久化调度. 上游 [#2763](https://github.com/can1357/oh-my-pi/issues/2763) 已关闭且暂无支持计划. Bridge 不单独实现调度器.
 - [ ] **下一条消息建议.** 等待上游 RPC 支持合并并发布后, 将 OMP 的下一条消息建议接入 Telegram 对话. 跟踪 [OMP PR #18659](https://github.com/can1357/oh-my-pi/pull/18659); Telegram 交互方式和最终 RPC 契约尚待确定.
 

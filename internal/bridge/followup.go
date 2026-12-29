@@ -185,16 +185,37 @@ func (w *worker) handleProgressFollowup(ctx context.Context, q *telegram.Callbac
 		_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.FollowupExpired))
 		return true
 	}
+	if !w.startFollowupPrompt(q.From.ID) {
+		_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.ActionUnavailable))
+		return true
+	}
+	_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.Received))
+	return true
+}
+
+// Drafts have no inline buttons. A bare /followup opens the same one-shot
+// reply prompt without changing how subsequent ordinary messages are routed.
+func (w *worker) requestPersonalFollowup(in incoming) bool {
+	if !w.personalInput(in.msg) || w.owner != w.key.chat || !w.taskRunning() ||
+		!w.binding.Running || w.binding.Session == "" || w.migrationLocked() {
+		return false
+	}
+	if w.mark(in.id, store.InboxSubmitted) && w.startFollowupPrompt(w.owner) {
+		w.mark(in.id, store.InboxDone)
+	}
+	return true
+}
+
+func (w *worker) startFollowupPrompt(user int64) bool {
 	r := store.FollowupRequest{
 		Token: rand.Text(), Instance: w.b.quickActionInstance(), Bot: w.b.bot.ID,
-		Chat: w.key.chat, Thread: w.key.thread, User: q.From.ID, TaskID: w.active,
+		Chat: w.key.chat, Thread: w.key.thread, User: user, TaskID: w.active,
 		Workspace: w.binding.Workspace, Session: w.binding.Session, Generation: w.binding.Generation,
 		ExpiresAt: time.Now().Add(followupLifetime).Unix(),
 	}
 	if err := w.b.db.CreateFollowupRequest(r); err != nil {
 		w.followupPersistenceFailed(err)
-		_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.ActionUnavailable))
-		return true
+		return false
 	}
 	w.rememberFollowupInput(r)
 	// The root reply may target a bot message when a favorite started the task.
@@ -231,7 +252,6 @@ func (w *worker) handleProgressFollowup(ctx context.Context, q *telegram.Callbac
 			w.finishFollowupPrompt(message.MessageID, r.User, r.Token, inline, "")
 		}
 	}()
-	_ = w.b.tg.AnswerCallback(ctx, q.ID, w.tr(i18n.Msg.Received))
 	return true
 }
 

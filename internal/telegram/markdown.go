@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -285,7 +286,7 @@ func renderTable(lines []string) string {
 func collectQuote(lines []string, start int) ([]string, int) {
 	var body []string
 	for i := start; i < len(lines); i++ {
-		trimmed := strings.TrimLeft(lines[i], " \t")
+		trimmed := strings.TrimLeftFunc(lines[i], unicode.IsSpace)
 		if !strings.HasPrefix(trimmed, ">") {
 			return body, i
 		}

@@ -26,9 +26,6 @@ func (w *worker) telegramTools() []map[string]any {
 		return telegramSendTools
 	}
 	actions := []string{"react"}
-	if w.b.cfg.ProgressMode != "off" {
-		actions = append(actions, "progress")
-	}
 	if w.b.cfg.SpeechCommand != "" {
 		actions = append(actions, "voice")
 	}
@@ -37,10 +34,10 @@ func (w *worker) telegramTools() []map[string]any {
 	}
 	return append(telegramSendTools, map[string]any{
 		"name": socialTool, "label": "Telegram personal reply", "loadMode": "essential",
-		"description": "Choose how to reply in this private chat. react: one standard emoji on the current message. voice: speak up to 500 characters. sticker: send one sticker by name. stickers: list names. progress: show live progress for this task only when useful. Use only available actions. A sent reply needs no text echo; do not retry an uncertain send.",
+		"description": "Choose how to reply in this private chat. react: one standard emoji on the current message. voice: speak up to 500 characters. sticker: send one sticker by name. stickers: list names. Use only available actions. A sent reply needs no text echo; do not retry an uncertain send.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": actions},
-			"value":  map[string]any{"type": "string", "description": "Emoji, spoken text, or sticker name. Omit for stickers and progress."},
+			"value":  map[string]any{"type": "string", "description": "Emoji, spoken text, or sticker name. Omit for stickers."},
 		}, "required": []string{"action"}, "additionalProperties": false},
 	})
 }
@@ -54,10 +51,6 @@ type socialRequest struct {
 // is ever taken from tool arguments.
 func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
 	switch r.Action {
-	case "progress":
-		if b.cfg.ProgressMode == "off" || r.Value != "" {
-			return "Progress must be enabled and takes no value."
-		}
 	case "voice":
 		if b.cfg.SpeechCommand == "" {
 			return b.local("Voice is not configured.", "尚未配置语音.")
@@ -100,7 +93,7 @@ func (b *Bridge) stickerList() string {
 	return strings.Join(names, ", ")
 }
 
-func (b *Bridge) sendSocial(ctx context.Context, chat, messageID int64, r socialRequest) error {
+func (b *Bridge) sendSocial(ctx context.Context, key target, messageID int64, r socialRequest) error {
 	switch r.Action {
 	case "voice":
 		file, err := os.CreateTemp("", "telegram-voice-*.ogg")
@@ -115,11 +108,11 @@ func (b *Bridge) sendSocial(ctx context.Context, chat, messageID int64, r social
 		if err := media.RunSpeech(ctx, b.cfg.SpeechCommand, []string{"speak"}, strings.NewReader(r.Value), file, telegram.MaxVoiceBytes); err != nil {
 			return err
 		}
-		return b.tg.SendVoice(ctx, chat, file)
+		return b.tg.SendVoice(ctx, key.chat, key.thread, file)
 	case "sticker":
-		return b.tg.SendSticker(ctx, chat, filepath.Join(b.cfg.StickerDir, r.Value+".webp"))
+		return b.tg.SendSticker(ctx, key.chat, key.thread, filepath.Join(b.cfg.StickerDir, r.Value+".webp"))
 	case "react":
-		return b.tg.SetReaction(ctx, chat, messageID, r.Value)
+		return b.tg.SetReaction(ctx, key.chat, messageID, r.Value)
 	default:
 		panic("unvalidated Telegram action")
 	}
@@ -151,26 +144,21 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		w.sendHostResult(client, event.ID, problem, true)
 		return
 	}
-	switch r.Action {
-	case "progress":
-		w.showProgress = true
-		w.sendHostResult(client, event.ID, "Progress enabled for this task.", false)
-		return
-	case "stickers":
+	if r.Action == "stickers" {
 		w.sendHostResult(client, event.ID, w.b.stickerList(), false)
 		return
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, 2*time.Minute)
 	w.hostRequests[event.ID] = cancel
 	result := sendResult{id: event.ID, client: client, generation: w.binding.Generation, social: true}
-	b, chat, messageID := w.b, w.key.chat, w.activeReplyTo
+	b, key, messageID := w.b, w.key, w.activeReplyTo
 	w.background.Add(1)
 	go func() {
 		defer w.background.Done()
 		defer cancel()
 		select {
 		case b.mediaSlots <- struct{}{}:
-			result.err = b.sendSocial(ctx, chat, messageID, r)
+			result.err = b.sendSocial(ctx, key, messageID, r)
 			<-b.mediaSlots
 		case <-ctx.Done():
 			result.err = ctx.Err()

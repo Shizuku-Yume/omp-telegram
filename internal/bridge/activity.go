@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,7 +69,15 @@ func (w *worker) showActivity(action, id string) {
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 	defer cancel()
-	if _, err = b.tg.Send(ctx, w.key.chat, 0, p.Text, telegram.SendOptions{Keyboard: &telegram.Keyboard{InlineKeyboard: p.Rows}}); err != nil {
+	if w.key.thread != 0 {
+		suffix := ":t" + strconv.FormatInt(w.key.thread, 10)
+		for _, row := range p.Rows {
+			for i := range row {
+				row[i].CallbackData += suffix
+			}
+		}
+	}
+	if _, err = b.tg.Send(ctx, w.key.chat, w.key.thread, p.Text, telegram.SendOptions{Keyboard: &telegram.Keyboard{InlineKeyboard: p.Rows}}); err != nil {
 		w.say(b.local("Cannot show reminder buttons. Ask me about your reminders instead.", "按钮没能显示，可以直接问我有哪些提醒。"))
 	}
 }
@@ -78,8 +87,12 @@ func (w *worker) handleActivityCallback(in incoming) bool {
 		return false
 	}
 	m := q.Message
-	parts := activityAction.FindStringSubmatch(q.Data)
-	if !w.personal() || w.b.cfg.ActivityCommand == "" || parts == nil || q.From.ID != w.key.chat || m == nil || m.From == nil || m.From.ID != w.b.bot.ID || m.Chat.ID != q.From.ID || m.Chat.Type != "private" || m.MessageThreadID != 0 {
+	// Unscoped buttons from earlier versions belong to the default chat only.
+	data, thread, scoped := strings.Cut(q.Data, ":t")
+	parts := activityAction.FindStringSubmatch(data)
+	if !w.personal() || w.b.cfg.ActivityCommand == "" || parts == nil || q.From.ID != w.key.chat ||
+		m == nil || m.From == nil || m.From.ID != w.b.bot.ID || m.Chat.ID != q.From.ID || m.Chat.Type != "private" ||
+		m.MessageThreadID != w.key.thread || scoped != (w.key.thread != 0) || scoped && thread != strconv.FormatInt(w.key.thread, 10) {
 		w.mark(in.id, "ignored")
 		return true
 	}

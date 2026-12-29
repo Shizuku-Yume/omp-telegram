@@ -455,7 +455,7 @@ func (w *worker) verifyMigrationCandidate() {
 					err = errMigrationLease
 				}
 				if err == nil {
-					_, err = client.Call(ctx, "set_host_tools", map[string]any{"tools": w.telegramTools()})
+					err = w.configureTelegramRuntime(ctx, client)
 				}
 				return migrationResult{info: info.SessionInfo, planSnapshot: info.PlanSnapshot, err: err}
 			}
@@ -724,7 +724,7 @@ func (w *worker) migrationRecoveryStarted(result migrationResult) {
 	}
 	client := result.client
 	w.startMigrationJob("recover-verify", 30*time.Second, func(ctx context.Context) migrationResult {
-		_, err := client.Call(ctx, "set_host_tools", map[string]any{"tools": w.telegramTools()})
+		err := w.configureTelegramRuntime(ctx, client)
 		return migrationResult{info: result.info, planSnapshot: result.planSnapshot, err: err}
 	})
 }

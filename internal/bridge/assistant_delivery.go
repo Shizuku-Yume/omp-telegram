@@ -53,7 +53,7 @@ func (w *worker) boundedAssistantRepliesWithHeader(text, header string) ([]strin
 	parts, truncated := w.boundAssistantText(text, header)
 	// Only expand a complete, fitting assistant body. Interrupted output,
 	// side conversations and native commands keep the standard splitter.
-	if !truncated && len(parts) == 1 && w.activeInputKind == queuedPrompt && !w.research.root && w.casual() {
+	if !truncated && len(parts) == 1 && w.activeInputKind == queuedPrompt && !w.research.root && w.personal() && !w.traceActive() {
 		parts = personalBubbles(parts)
 	}
 	return parts, truncated
@@ -116,6 +116,9 @@ func (w *worker) acceptAssistantMessage(m message, enforceInputBudget, terminalO
 		return true
 	}
 	w.replyStatus.metrics.observe(m)
+	if w.personal() && !w.progressHidden() {
+		w.traceAssistant(m)
+	}
 	w.recordAssistantTerminal(m)
 	// OMP may retry rejected schema attempts or tool calls cut by the output limit.
 	// Their text is not a completed result.
@@ -420,7 +423,11 @@ func (b *Bridge) deliverAssistantHeader(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	err = b.tg.EditWithHeader(ctx, output.Chat, output.MessageID, output.Header, output.Text, finalActionKeyboard(output.FinalActions))
+	edit := b.tg.EditWithHeader
+	if output.AssistantBody && b.personalChat(output.Chat, output.Thread) {
+		edit = b.tg.EditRich
+	}
+	err = edit(ctx, output.Chat, output.MessageID, output.Header, output.Text, finalActionKeyboard(output.FinalActions))
 	if ctx.Err() != nil {
 		return b.db.FinishFinalActionEdit(output.ID, output.FinalActions)
 	}

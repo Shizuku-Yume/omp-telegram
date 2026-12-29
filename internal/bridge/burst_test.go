@@ -83,6 +83,8 @@ func TestBurstRecovery(t *testing.T) {
 		now := time.Now()
 		for i, text := range []string{"first", "  第二", "third"} {
 			in := burstInput(int64(i+1), text)
+			in.msg.MessageThreadID = 11
+			in.msg.ReplyToMessage = &telegram.Message{MessageID: 11, ForumTopicCreated: &telegram.ForumTopicCreated{Name: "Travel"}}
 			raw, err := json.Marshal(telegram.Update{UpdateID: in.id, Message: in.msg})
 			requireStoreOK(t, err)
 			requireStoreOK(t, db.Accept(in.id, raw))
@@ -113,7 +115,7 @@ func TestBurstRecovery(t *testing.T) {
 		for i, row := range pending {
 			var u telegram.Update
 			requireStoreOK(t, json.Unmarshal(row.Raw, &u))
-			if row.ID != int64(i+1) || u.UpdateID != row.ID || u.Message == nil || u.Message.MessageID != 100+row.ID || u.Message.Text != want[i] {
+			if row.ID != int64(i+1) || u.UpdateID != row.ID || u.Message == nil || u.Message.MessageThreadID != 11 || u.Message.MessageID != 100+row.ID || u.Message.Text != want[i] {
 				t.Fatalf("stale=%v: unexpected recovered update %s", stale, row.Raw)
 			}
 		}

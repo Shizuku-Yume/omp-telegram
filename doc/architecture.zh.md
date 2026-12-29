@@ -152,11 +152,19 @@ Linux 上通过 [`startProcess`](../internal/omp/process_linux.go) 启动的原�
 
 ## 个人聊天
 
-未显式启用个人聊天时, [`personalSettings`](../internal/config/personal.go) 拒绝个人聊天专用配置. 启用时, 两个允许列表必须各自只含同一个正 ID. [个人聊天控制](../internal/bridge/personal.go) 仅用于 owner 的普通私聊 (thread ID 为 0). 每个任务默认隐藏进度. 除非 `progress_mode = "off"`, Agent 可用 `telegram_social` 的 `progress` 动作显示本次任务进度. 不持久化此选择.
+[`personalSettings`](../internal/config/personal.go) 要求显式开启个人聊天, 两个允许列表必须各自只含同一个正 ID. [个人聊天控制](../internal/bridge/personal.go) 仅接受发送者 ID 与 chat ID 相同的私聊. Thread 0 保留原绑定. 只有 thread ID 为正, generation 为 0, 没有 session 且绑定未运行时, 普通非命令文字或附件才会触发自动启动. Worker 在 `storage.workspace_root` 启动后再提交该输入. 单独的话题创建事件不启动 OMP. 个人模式跳过话题自动改名. Telegram 的 `setMySettings` 选项 (`has_topics_enabled`, `allows_users_to_create_topics`, `has_topic_sidebar`) 由管理者设置.
+
+每个 worker 串行处理自己的启动请求. 启动进程和协商 RPC 时不持有共享预留锁, 不同话题可在 `worker.max_workers` 限制内并发启动. 任务运行时普通文字走 steer 路径. 不带参数的 `/followup` 与按钮发起相同的 ForceReply 请求, 通过校验的回复和 `/followup <message>` 都进入延后队列.
+
+[`draft.go`](../internal/bridge/draft.go) 在 `summary` 和 `verbose` 下自动预览任务. `typing-only` 和 `off` 跳过草稿和轨迹采集. `set_subagent_subscription` 尝试订阅 `progress` 级别, 超时两秒. [轨迹采集](../internal/bridge/trace.go) 也接受关联到父调用的 `task` 快照. 详情限量展示工具意图, 耗时和结果状态, 子代理状态, TODO, 重试, 压缩和 `show_thinking` 开启时明确标记为公开的摘要. 缺失的用量分项只影响该项汇总. 预览附带可用状态字段. 普通短回复省略空折叠区.
+
+新草稿等待同话题先前的 outbox 投递. 同时最多一个更新请求在途, 按草稿 ID, 任务, 轮次, generation 和预览 epoch 校验结果. 内容未变时每 20 秒刷新一次, 避免达到 Telegram 的 30 秒有效期. Owner 停止当前有效草稿只中断对应任务, `/stop` 还会清空队列. 过期停止事件直接忽略. 重启不恢复草稿和实时轨迹.
+
+[富文本投递](../internal/telegram/rich.go) 先尝试 `sendRichMessageDraft`, 格式明确被拒后改用 `sendMessageDraft`. 明确不支持草稿时回退到原版可编辑预览, 429 延后更新. 正式 assistant 正文和可选的折叠详情头独立走持久化 outbox, 不依赖草稿成功. `sendRichMessage` 明确被拒后可降级为普通消息, 保留分片边界, 话题和引用处理规则. 发送结果不确定时不降级重发, 重启也不重放执行结果不确定的任务. 持久化详情排除原始推理和 `verbose` 的原始参数及输出.
 
 空闲 worker [合并连续短消息](../internal/bridge/burst.go), 每条最多 160 字, 排除命令, 回复, 媒体, 多行文字和带问号的消息. 停顿 800 ms, 总时长达到 2.5 秒, 收到第 6 条或遇到不符合条件的输入时立即结束收集. 恢复时还依据 Telegram 时间戳限制合并范围. 各条消息保持 pending, 直到 `MergePending` 将换行拼接的输入保存到首条 inbox ID 下. 单条非结构化短回复可按空行拆成最多 4 条气泡 (总计不超过 1200 字节). 交付 worker 共享各 chat 最近一次成功发送的时间, 让同一 inbox 项的后续分片间隔 300 ms.
 
-[`telegram_social`](../internal/bridge/social.go) 提供进度、表情回应和已配置的语音及贴纸动作. 成功结束的轮次若已确认送达表情、语音或贴纸, 则无需补发文字. 列出贴纸或开启进度不算回复. Worker 指定目标 chat 和当前消息 ID, 再次校验动作, 按 client 和 generation 隔离异步结果. `speech_command transcribe FILE` 从 stdout 返回转录文本供模型使用. `speech_command speak` 从 stdin 读取文字, 向 stdout 写入供 Telegram 发送的 Ogg Opus 音频. 送达状态不明时不自动重试.
+[`telegram_social`](../internal/bridge/social.go) 提供表情回应和已配置的语音及贴纸动作. 成功结束的轮次若已确认送达表情、语音或贴纸, 则无需补发文字. 列出贴纸不算回复. Worker 指定目标 chat 和当前消息 ID, 再次校验动作, 按 client 和 generation 隔离异步结果. `speech_command transcribe FILE` 从 stdout 返回转录文本供模型使用. `speech_command speak` 从 stdin 读取文字, 向 stdout 写入供 Telegram 发送的 Ogg Opus 音频. 送达状态不明时不自动重试.
 
 [回复键盘](../internal/telegram/panel.go) 打开静态 Mini App. `WebAppData` 不可信. 仅接受 owner 在普通私聊单独发送的 `activity`, `reminders`, `model`, `thinking`, `status` 或 `queue`, 交给已有 slash 命令处理, 忽略其他内容. 原始数据不得传给模型或子进程.
 
@@ -473,6 +481,8 @@ Telegram 文字发送选项最多允许一个 markup 对象: `Keyboard` 新增�
 选择菜单标题, Ask 预览标签和选择回执标题与下方内容之间只换行一次. 如果代码围栏前已有换行符, 就用它作分隔, 不再追加换行. 保留原文和代码内部的段落及空行.
 
 ### 尽力而为的 progress
+
+下述可编辑预览用于原版模式和不支持草稿时的降级路径. [个人聊天](#个人聊天) 通常使用临时草稿, 没有可供清理的消息 ID.
 
 [`worker.renderProgress`](../internal/bridge/bridge.go) 使用可编辑的工具/状态内存 preview, 包含当前 assistant 正文的有界尾部. 每 1.5 秒 worker tick 在三秒初始延迟后判断是否创建. `off` 关闭 progress Send/Edit 和 typing, 不关闭已完成的 assistant 消息. `typing-only` 关闭 progress Send/Edit, 但保留 typing action. `summary` 显示状态, 活动工具及正文预览; `verbose` 增加有界原始参数, 最新 partial/final result 和最多 `telegram.progress_recent_tools` 条近期工具结果 (默认 5, 范围 1..100), 另计省略的更早调用数. 渲染超出 preview 预算时丢弃最旧行, 保留最新可见后缀. Retry/compaction 有明确状态. 只有匹配 `tool_execution_end` 才完成工具; host callback 可修正名称/参数但不能虚构完成. 不向此气泡追加原始 reasoning 或整帧.
 
@@ -879,7 +889,7 @@ Worker teardown 使等待中的 binding-forget confirmation 失效, 但不提前
 
 ### 重命名与导出
 
-`/name <title>` 通过控制通道调用原生 `set_session_name`, 可在任务活跃时执行, 不创建新的模型轮次, 不替换身份, 不更换工作目录, 不打断排队工作. 标题由 OMP 持久化, `/status` 读回. 它不重命名 Telegram topic. 仅未绑定 topic 中首次成功 `/new` 会尽力异步将 topic 标题设为工作目录 basename; 失败不撤销启动.
+`/name <title>` 通过控制通道调用原生 `set_session_name`, 可在任务活跃时执行, 不创建新的模型轮次, 不替换身份, 不更换工作目录, 不打断排队工作. 标题由 OMP 持久化, `/status` 读回. 它不重命名 Telegram topic. 未启用个人聊天时, 仅未绑定 topic 中首次成功 `/new` 会尽力异步将 topic 标题设为工作目录 basename; 失败不撤销启动.
 
 `omp.auto_session_name` 默认 `false`. 开启后, 新建 session 提交时授予持久化 `AutoSessionNamePending` 资格; resume, fork 和 migrate 不授予资格, 不补历史. Worker 重建保留未消费资格. 只有普通任务成功且 assistant 正文已提交到 outbox 后, 才可运行低优先级专用 `auto_session_name` operation. 它不拥有 `active`, `turn` 或 `controlOp`, 不创建普通 queue 条目.
 

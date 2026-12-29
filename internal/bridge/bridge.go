@@ -75,9 +75,10 @@ type Bridge struct {
 	quickActionsInstance string
 }
 type incoming struct {
-	id       int64
-	msg      *telegram.Message
-	callback *telegram.CallbackQuery
+	id        int64
+	msg       *telegram.Message
+	callback  *telegram.CallbackQuery
+	stopDraft int64
 }
 type target struct{ chat, thread int64 }
 
@@ -110,6 +111,13 @@ func supportedConversation(m *telegram.Message) bool {
 }
 
 func updateSender(u telegram.Update) (*telegram.Message, int64) {
+	if stop := u.Stopped; stop != nil {
+		// Bot API draft stops have no sender. Only a one-to-one chat identifies the owner.
+		if stop.Chat.Type != "private" || stop.Chat.ID <= 0 || stop.DraftID == 0 || u.Message != nil || u.CallbackQuery != nil {
+			return nil, 0
+		}
+		return &telegram.Message{Chat: stop.Chat, MessageThreadID: stop.MessageThreadID}, stop.Chat.ID
+	}
 	if u.CallbackQuery != nil {
 		return u.CallbackQuery.Message, u.CallbackQuery.From.ID
 	}
@@ -262,7 +270,6 @@ type taskState struct {
 	reviewCancelled       bool
 	uiStopped             bool
 	activeInputKind       queuedInputKind
-	showProgress          bool
 }
 
 type controlOperation uint8
@@ -286,6 +293,7 @@ const (
 )
 
 type progressTransport struct {
+	draft              personalDraft
 	finishing          bool
 	previewBusy        bool
 	previewEpoch       uint64
@@ -464,6 +472,7 @@ type previewRetirement struct {
 }
 
 type previewResult struct {
+	draftID    int64
 	id         int64
 	taskID     int64
 	created    bool
@@ -489,6 +498,7 @@ const (
 var logicalWorkerIdleTimeout = 5 * time.Minute
 
 type progressState struct {
+	Trace        personalTrace
 	StartedAt    time.Time
 	ActiveTools  map[string]progressTool
 	RecentTools  []progressToolResult
@@ -629,6 +639,9 @@ type messageUsage struct {
 	CacheWrite    *int64 `json:"cacheWrite"`
 	TotalTokens   *int64 `json:"totalTokens"`
 	ContextTokens *int64 `json:"contextTokens"`
+	Cost          *struct {
+		Total *float64 `json:"total"`
+	} `json:"cost"`
 	Orchestration *struct {
 		Input     *int64 `json:"input"`
 		Output    *int64 `json:"output"`
@@ -815,10 +828,15 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 			pollBackoff = 0
 			for _, u := range updates {
 				var err error
-				m, user := updateSender(u)
-				if m == nil || !cfg.Authorized(user, m.Chat.ID) {
+				if b.authorizedTarget(u) == nil {
 					err = db.AcceptIgnored(u.UpdateID)
 				} else {
+					if u.Message != nil {
+						normalizeRichInput(u.Message, false)
+						normalizeRichInput(u.Message.ReplyToMessage, true)
+					} else if u.CallbackQuery != nil {
+						u.CallbackQuery.Message.RichMessage = nil
+					}
 					b.sanitizeInboxUpdate(&u)
 					var raw []byte
 					raw, err = json.Marshal(u)
@@ -899,8 +917,8 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				}
 				continue
 			}
-			m, user := updateSender(u)
-			if m == nil || !cfg.Authorized(user, m.Chat.ID) {
+			m := b.authorizedTarget(u)
+			if m == nil {
 				if err = db.Mark(in.ID, "ignored"); err != nil {
 					b.storeLog.Error("input state persistence failed", "event", "inbox_state_write_failed")
 					return err
@@ -924,6 +942,12 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				continue
 			}
 			w := workers[key]
+			if w == nil && u.Stopped != nil {
+				if err = db.Mark(in.ID, store.InboxIgnored); err != nil {
+					return err
+				}
+				continue
+			}
 			if w != nil && w.exitRequestedState() {
 				blocked[key] = true
 				continue
@@ -937,7 +961,11 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				w = b.launchWorker(ctx, key, binding, false, nil)
 				workers[key] = w
 			}
-			if !w.tryInput(incoming{in.ID, m, u.CallbackQuery}) {
+			input := incoming{id: in.ID, msg: m, callback: u.CallbackQuery}
+			if u.Stopped != nil {
+				input.stopDraft = u.Stopped.DraftID
+			}
+			if !w.tryInput(input) {
 				blocked[key] = true
 				continue
 			}
@@ -1165,11 +1193,16 @@ func (b *Bridge) deliver(ctx context.Context) error {
 			if side != nil {
 				keyboard = side.keyboardFor(o.Text)
 			}
-			bubble := o.AssistantBody && b.personalChat(o.Chat, o.Thread) && len(o.Text) <= personalBubbleBytes
+			personal := o.AssistantBody && b.personalChat(o.Chat, o.Thread)
+			bubble := personal && len(o.Text) <= personalBubbleBytes
 			if bubble && !b.pace.wait(ctx, o) {
 				return b.db.RetryOutput(o.ID, time.Now().Unix())
 			}
-			message, err = b.tg.Send(ctx, o.Chat, o.Thread, o.Text, telegram.SendOptions{Header: o.Header, ReplyToMessageID: o.ReplyTo, Keyboard: keyboard})
+			send := b.tg.Send
+			if personal {
+				send = b.tg.SendRich
+			}
+			message, err = send(ctx, o.Chat, o.Thread, o.Text, telegram.SendOptions{Header: o.Header, ReplyToMessageID: o.ReplyTo, Keyboard: keyboard})
 			if bubble && err == nil {
 				b.pace.sent(o)
 			}
@@ -1495,6 +1528,7 @@ func (w *worker) beginTask(q queued) {
 }
 
 func (w *worker) clearTask() {
+	w.endDraft()
 	w.plan.refresh = w.plan.tracked && w.taskActive()
 	if w.pendingSubmission != nil && w.pendingSubmission.q.id == w.active {
 		w.pendingSubmission = nil
@@ -1514,7 +1548,6 @@ func (w *worker) clearTask() {
 	w.busy = false
 	w.rootRequestID = ""
 	w.activeInputKind = queuedPrompt
-	w.showProgress = false
 	w.research.root, w.research.command, w.research.roundOpen = false, false, false
 }
 
@@ -3227,7 +3260,7 @@ func (w *worker) startInternalWithArgs(resume bool, target, expectedCWD string, 
 		return w.tr(i18n.Msg.FailedReadSession)
 	}
 	oldMissing := errors.Is(e, sql.ErrNoRows)
-	renameTopic := !resume && !w.restoring && w.key.thread != 0 && oldMissing
+	renameTopic := !resume && !w.restoring && w.key.thread != 0 && oldMissing && !w.personal()
 	if oldMissing && !w.restoring {
 		w.cancelResumeList()
 		w.clearConfirmations()
@@ -3446,7 +3479,7 @@ func (w *worker) startInternalWithArgs(resume bool, target, expectedCWD string, 
 		configuredThinking = ""
 	}
 	ctx, cancel = context.WithTimeout(w.ctx, 30*time.Second)
-	_, e = c.Call(ctx, "set_host_tools", map[string]any{"tools": w.telegramTools()})
+	e = w.configureTelegramRuntime(ctx, c)
 	cancel()
 	if e != nil {
 		w.closeFailedStart()
@@ -3507,7 +3540,7 @@ func (w *worker) startInternalWithArgs(resume bool, target, expectedCWD string, 
 	if renameTopic {
 		w.renameNewTopic(info.CWD)
 	}
-	if !w.runtimeResuming {
+	if !w.runtimeResuming && !(w.personal() && w.key.thread != 0 && oldMissing && !resume) {
 		w.say(w.tr(i18n.Msg.OmpReadyWorkspaceSession, info.CWD, info.ID))
 	}
 	w.announceDefaultModelFallback(c)
@@ -3546,6 +3579,10 @@ func (w *worker) announceDefaultModelFallback(client *omp.Client) {
 	w.say(w.tr(i18n.Msg.Session.DefaultModelFallback))
 }
 func (w *worker) handle(in incoming) {
+	if in.stopDraft != 0 {
+		w.handleDraftStop(in)
+		return
+	}
 	w.plan.announced = false
 	phase := "input"
 	if in.callback != nil {
@@ -3637,6 +3674,15 @@ func (w *worker) handle(in incoming) {
 			w.mark(in.id, "done")
 		}
 		return
+	}
+	// Start the first prompt in a newly created private topic without /new.
+	// Never reopen an explicitly closed or interrupted binding.
+	if w.personal() && w.key.thread > 0 && w.binding.Generation == 0 && !w.binding.Running && w.binding.Session == "" &&
+		(in.msg.HasAttachment() || (strings.TrimSpace(in.msg.Text) != "" && !strings.HasPrefix(strings.TrimSpace(in.msg.Text), "/"))) {
+		if w.start(false, w.b.cfg.WorkspaceRoot, "", false) != "" {
+			w.mark(in.id, store.InboxCancelled)
+			return
+		}
 	}
 	if in.msg.HasAttachment() {
 		if in.msg.MediaGroupID != "" {
@@ -3752,6 +3798,9 @@ func (w *worker) handleSlash(in incoming, text string) {
 	}
 	if cmd == "/followup" {
 		if arg == "" {
+			if w.personal() && w.requestPersonalFollowup(in) {
+				return
+			}
 			w.say(w.commandUsage("followup"))
 			w.mark(in.id, "done")
 			return
@@ -4736,6 +4785,10 @@ func (w *worker) finishResult(localOnly bool) {
 			w.prepareReplyStatus(false, fields, false)
 		}
 		header := w.replyStatus.header
+		if w.personal() && !w.progressHidden() && !w.research.root {
+			header = w.traceHeader(header, true)
+		}
+		w.providerUsage.traceHeader = header
 		parts, truncated := w.boundedAssistantRepliesWithHeader(w.stream.String(), header)
 		hasBody := assistantReplyHasBody(parts, truncated)
 		if hasBody {
@@ -4990,6 +5043,12 @@ func (w *worker) terminalFailureNotice(e rpcEvent) string {
 }
 
 func (w *worker) finishTerminal(e rpcEvent) {
+	// The reader can deliver the empty agent_end after abort before the actor
+	// consumes its ACK. A partial stream is not a completed assistant message.
+	if w.controlOp == controlAbort && w.taskActive() && e.Type == "agent_end" && len(e.Messages) == 0 && w.lastAssistant == nil {
+		w.finishCancelled(w.tr(i18n.Msg.TaskCancelledBeforeCompletion))
+		return
+	}
 	switch w.terminalState(e) {
 	case terminalUncertain:
 		w.finishUncertain(w.terminalFailureNotice(e))
@@ -5041,6 +5100,7 @@ func (w *worker) finishPreview() {
 }
 
 func (w *worker) rotatePreview(replyTo int64) {
+	w.endDraft()
 	if w.previewCancel != nil {
 		// Initial sends must return their message identity for later cleanup.
 		if w.previewID != 0 {
@@ -5277,6 +5337,9 @@ func (w *worker) processEvent(raw []byte, beforeAck bool) {
 	}
 	if w.b.cfg.ShowThinking && !w.progressHidden() && w.taskRunning() {
 		w.updateThinkingPreview(e)
+	}
+	if w.personal() && !w.progressHidden() && w.taskRunning() {
+		w.traceEvent(e, raw)
 	}
 	switch e.Type {
 	case "command_output":
@@ -6034,6 +6097,10 @@ func (w *worker) recordProgressMessage(result previewResult) {
 }
 
 func (w *worker) previewFinished(result previewResult) {
+	if result.draftID != 0 {
+		w.draftFinished(result)
+		return
+	}
 	defer w.beginConsumerPhase("result", "preview_finished").end()
 	span := w.beginConsumerPhase("store", "record_progress_message")
 	span.inboxID = result.taskID
@@ -6110,6 +6177,10 @@ func (w *worker) previewFinished(result previewResult) {
 func (w *worker) flushPreview() {
 	w.refreshProgressNative(time.Now())
 	if w.progressHidden() || w.progressSuppressed || w.replyStatus.pending != nil {
+		return
+	}
+	if w.personal() && !w.draft.unsupported {
+		w.flushDraft(time.Now())
 		return
 	}
 	if w.previewID == 0 && time.Since(w.progress.StartedAt) < progressInitialDelay {

@@ -32,7 +32,7 @@ type textBurst struct {
 func burstText(in incoming) bool {
 	m := in.msg
 	if in.callback != nil || m == nil || m.From == nil || m.Chat.Type != "private" || m.From.ID != m.Chat.ID ||
-		m.ExternalReply != nil || m.Quote != nil || m.WebAppData != nil ||
+		m.HasProtectedContent || m.ExternalReply != nil || m.Quote != nil || m.WebAppData != nil ||
 		m.HasAttachment() || m.MediaGroupID != "" || m.Caption != "" || m.ForumTopicCreated != nil || m.ForumTopicEdited != nil {
 		return false
 	}
@@ -106,6 +106,7 @@ func (b *textBurst) take(db *store.Store) (incoming, error) {
 	in := b.first
 	if len(b.fragments) > 0 {
 		in.msg.Text = strings.Join(b.parts, "\n")
+		in.referenceIDs = b.fragments
 		raw, err := json.Marshal(telegram.Update{UpdateID: in.id, Message: in.msg})
 		if err != nil {
 			return incoming{}, err

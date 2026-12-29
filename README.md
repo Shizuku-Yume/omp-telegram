@@ -200,6 +200,8 @@ The panel opens at the client's initial height and refreshes the visible dashboa
 - Sessions: search, favorite or rename entries in the panel. Start blank or enable `omp.migration_extension = true` to carry a model-generated handoff into a new session. The original session remains available. The context page also offers compaction and handoff without switching sessions.
 - Tasks: edit or reorder eligible pending text, cancel individual items and inspect the timeline. Display settings control public summaries and checklist visibility. Results lists delivered files, photos and videos within outbox retention. Only confirmed tool attachments with a recorded Telegram message can be resent.
 - Complex questions can open a form from the original message. In-chat controls remain available. A signed launch expires after 30 minutes; reopen the panel from the menu if needed.
+- In personal chats, the agent can find an earlier message, quote it in a reply or react to it in the same topic. Only indexed messages are available. Telegram normally does not deliver reaction updates to private bots. An absent reaction is not a read receipt.
+- The agent can send a photo/video album (2–10 items) or a square MP4 video note up to 60 seconds. Use workspace files. Personal journals and private workbooks cannot be sent as attachments.
 - Calendar, recent activity and memory correction need an extended `activity_command` adapter. [Telegram restricts production widgets](https://github.com/tdlib/telegram-bot-api/issues/947). If available, confirm the test card on your device in Display to enable them. This affects all clients; ordinary reminders remain the default.
 
 These optional `[telegram]` keys default to empty and require personal chat. Use trusted executables with absolute paths.
@@ -207,7 +209,7 @@ These optional `[telegram]` keys default to empty and require personal chat. Use
 | Key | Setup and use |
 | --- | --- |
 | `sticker_dir` | Existing absolute directory of static `.webp` stickers the agent can list and send by name. |
-| `speech_command` | Send a standalone voice note (up to 120 seconds and 8 MB). The supplied helper transcribes it on your server. The bridge passes the transcript to OMP for the model. The agent can speak up to 500 characters per voice note. |
+| `speech_command` | Send a standalone voice note (up to 120 seconds and 8 MB). The supplied helper transcribes it on your server. The bridge passes the transcript to OMP for the model. The agent can submit up to 4000 characters; longer speech is split into notes of at most 500 characters. |
 | `panel_url` | Serve the entire [panel directory](contrib/panel/) at a trusted HTTPS URL such as `https://example.org/shortcuts/`, without credentials, query or fragment. Reverse proxy the adjacent `/shortcuts/api` to `http://127.0.0.1:18936/api` on the bridge host. Preserve `Origin` and `Authorization`, never log authorization headers, and disable caching. Open from Telegram, not a browser. Reopen after 30 minutes to renew access. |
 | `activity_command` | Supply your own executable for `/activity` and `/reminders`. It receives `action` and `id` as arguments and must return JSON with `text` and optional `rows` within 3 seconds. See the [adapter contract](doc/architecture.md#personal-chat). |
 

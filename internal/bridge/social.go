@@ -25,52 +25,68 @@ func (w *worker) telegramTools() []map[string]any {
 	if !w.personal() {
 		return telegramSendTools
 	}
-	actions := []string{"react"}
+	actions := []string{"react", "find", "reply"}
 	if w.b.cfg.SpeechCommand != "" {
 		actions = append(actions, "voice")
 	}
 	if w.b.cfg.StickerDir != "" {
 		actions = append(actions, "sticker", "stickers")
 	}
-	return append(telegramSendTools, map[string]any{
-		"name": socialTool, "label": "Telegram personal reply", "loadMode": "essential",
-		"description": "Choose how to reply in this private chat. react: one standard emoji on the current message. voice: speak up to 500 characters. sticker: send one sticker by name. stickers: list names. Use only available actions. A sent reply needs no text echo; do not retry an uncertain send.",
-		"parameters": map[string]any{"type": "object", "properties": map[string]any{
-			"action": map[string]any{"type": "string", "enum": actions},
-			"value":  map[string]any{"type": "string", "description": "Emoji, spoken text, or sticker name. Omit for stickers."},
-		}, "required": []string{"action"}, "additionalProperties": false},
-	})
+	return append(telegramSendTools, w.personalMediaSchema(actions))
 }
 
 type socialRequest struct {
-	Action string `json:"action"`
-	Value  string `json:"value"`
+	Action string         `json:"action"`
+	Value  string         `json:"value"`
+	Ref    string         `json:"ref"`
+	Kind   string         `json:"kind"`
+	Items  []personalItem `json:"items"`
+	Path   string         `json:"path"`
 }
 
 // Validate again at the host boundary. Neither the chat nor the message ID
 // is ever taken from tool arguments.
 func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
+	if r.Ref != "" && r.Action != "react" && r.Action != "reply" || len(r.Ref) > 64 || r.Kind != "" && r.Action != "find" ||
+		(r.Path != "" || r.Items != nil) && r.Action != "album" && r.Action != "video_note" {
+		return b.local("Unexpected personal reply parameter.", "这个操作不接受这些参数.")
+	}
 	switch r.Action {
+	case "album", "video_note":
+		return b.personalMediaProblem(r)
+	case "find":
+		switch r.Kind {
+		case "", "text", "image", "file", "sticker":
+		default:
+			return b.local("Unknown message type.", "未知的消息类型.")
+		}
+		if utf8.RuneCountInString(r.Value) > 80 {
+			return b.local("Search up to 80 characters.", "查找关键词最多 80 个字.")
+		}
+	case "reply":
+		if r.Ref == "" || r.Value == "" || utf16Length(r.Value) > telegram.MaxMessageUTF16 {
+			return b.local("Use a reference from find and one message of text.", "请提供 find 返回的 ref 和一条消息长度内的正文.")
+		}
 	case "voice":
 		if b.cfg.SpeechCommand == "" {
 			return b.local("Voice is not configured.", "尚未配置语音.")
 		}
-		if r.Value == "" || utf8.RuneCountInString(r.Value) > 500 {
-			return "Provide 1 to 500 characters of speech."
+		if r.Value == "" || utf8.RuneCountInString(r.Value) > 4000 {
+			return b.local("Provide 1 to 4000 characters of speech.", "语音内容应为 1 到 4000 个字.")
 		}
 	case "stickers", "sticker":
 		if b.cfg.StickerDir == "" {
 			return b.local("Stickers are not configured.", "尚未配置贴纸.")
 		}
 		if r.Action == "sticker" && !stickerName.MatchString(r.Value) || r.Action == "stickers" && r.Value != "" {
-			return "Use stickers without a value to list names, then sticker with one name."
+			return b.local("Use stickers without a value to list names, then sticker with one name.", "用 stickers 列出名称, 再用 sticker 指定其中一个名称.")
 		}
 	case "react":
-		if messageID <= 0 || telegram.StandardReaction(r.Value) == "" {
-			return "A reaction needs a current message and one standard Telegram emoji."
+		if messageID <= 0 && r.Ref == "" || telegram.StandardReaction(r.Value) == "" {
+			return b.local("Use one standard Telegram emoji on the current message or a reference.", "请为当前消息或引用的原消息选择一个 Telegram 标准表情.")
 		}
 	default:
-		return "Unsupported Telegram action."
+		return b.local("Unsupported Telegram action.", "不支持这个 Telegram 操作.")
 	}
 	return ""
 }
@@ -108,9 +124,23 @@ func (b *Bridge) sendSocial(ctx context.Context, key target, messageID int64, r 
 		if err := media.RunSpeech(ctx, b.cfg.SpeechCommand, []string{"speak"}, strings.NewReader(r.Value), file, telegram.MaxVoiceBytes); err != nil {
 			return err
 		}
-		return b.tg.SendVoice(ctx, key.chat, key.thread, file)
+		m, err := b.tg.SendVoice(ctx, key.chat, key.thread, file)
+		if err == nil {
+			b.recordDirectReference(key, m, "assistant_file")
+		}
+		return err
 	case "sticker":
-		return b.tg.SendSticker(ctx, key.chat, key.thread, filepath.Join(b.cfg.StickerDir, r.Value+".webp"))
+		m, err := b.tg.SendSticker(ctx, key.chat, key.thread, filepath.Join(b.cfg.StickerDir, r.Value+".webp"))
+		if err == nil {
+			b.recordDirectReference(key, m, "assistant_sticker")
+		}
+		return err
+	case "reply":
+		m, err := b.tg.Send(ctx, key.chat, key.thread, r.Value, telegram.SendOptions{ReplyToMessageID: messageID, RequireReply: true})
+		if err == nil {
+			b.recordDirectReference(key, m, "assistant_text")
+		}
+		return err
 	case "react":
 		return b.tg.SetReaction(ctx, key.chat, messageID, r.Value)
 	default:
@@ -136,8 +166,8 @@ func parseSocial(raw json.RawMessage) (socialRequest, bool) {
 // hostSend has already checked the active turn, batch order and request limit.
 func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 	r, ok := parseSocial(event.Arguments)
-	if !ok || w.owner != w.key.chat {
-		w.sendHostResult(client, event.ID, "Invalid personal reply request.", true)
+	if !ok || !w.personal() || w.owner != w.key.chat {
+		w.sendHostResult(client, event.ID, w.b.local("Invalid personal reply request.", "无效的私聊操作."), true)
 		return
 	}
 	if problem := w.b.socialProblem(r, w.activeReplyTo); problem != "" {
@@ -148,17 +178,47 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		w.sendHostResult(client, event.ID, w.b.stickerList(), false)
 		return
 	}
-	ctx, cancel := context.WithTimeout(w.ctx, 2*time.Minute)
+	b, key, messageID := w.b, w.key, w.activeReplyTo
+	if r.Action == "find" {
+		refs, err := b.db.FindReferences(w.ctx, b.bot.ID, key.chat, key.thread, r.Kind, r.Value)
+		if err != nil {
+			w.sendHostResult(client, event.ID, b.local("Lookup unavailable.", "暂时无法查找消息."), true)
+			return
+		}
+		data, _ := json.Marshal(refs)
+		w.sendHostResult(client, event.ID, string(data), false)
+		return
+	}
+	if r.Ref != "" {
+		id, err := b.db.ResolveReference(b.bot.ID, key.chat, key.thread, r.Ref)
+		if err != nil || id <= 0 {
+			w.sendHostResult(client, event.ID, b.local("Use a current reference from find in this topic.", "请使用本话题 find 查到的有效 ref."), true)
+			return
+		}
+		messageID = id
+	}
+	timeout := 2 * time.Minute
+	if r.Action == "album" || r.Action == "video_note" || r.Action == "voice" {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(w.ctx, timeout)
 	w.hostRequests[event.ID] = cancel
 	result := sendResult{id: event.ID, client: client, generation: w.binding.Generation, social: true}
-	b, key, messageID := w.b, w.key, w.activeReplyTo
+	workspace := w.binding.Workspace
 	w.background.Add(1)
 	go func() {
 		defer w.background.Done()
 		defer cancel()
 		select {
 		case b.mediaSlots <- struct{}{}:
-			result.err = b.sendSocial(ctx, key, messageID, r)
+			switch r.Action {
+			case "album", "video_note":
+				result.err = b.sendPersonalMedia(ctx, key, workspace, r)
+			case "voice":
+				result.err = b.sendLongVoice(ctx, key, messageID, r)
+			default:
+				result.err = b.sendSocial(ctx, key, messageID, r)
+			}
 			<-b.mediaSlots
 		case <-ctx.Done():
 			result.err = ctx.Err()
@@ -176,5 +236,5 @@ func (w *worker) finishSocial(result sendResult) {
 		return
 	}
 	w.assistantDelivery.socialSent = true
-	w.sendHostResult(result.client, result.id, "Sent to the current Telegram chat.", false)
+	w.sendHostResult(result.client, result.id, w.b.local("Sent to the current Telegram chat.", "已发送到当前 Telegram 话题."), false)
 }

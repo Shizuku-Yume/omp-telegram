@@ -78,12 +78,13 @@ type Bridge struct {
 	quickActionsInstance string
 }
 type incoming struct {
-	id        int64
-	msg       *telegram.Message
-	callback  *telegram.CallbackQuery
-	stopDraft int64
-	panel     *panelCall
-	widget    *telegram.WidgetQuery
+	referenceIDs []int64
+	id           int64
+	msg          *telegram.Message
+	callback     *telegram.CallbackQuery
+	stopDraft    int64
+	panel        *panelCall
+	widget       *telegram.WidgetQuery
 }
 type target struct{ chat, thread int64 }
 
@@ -136,6 +137,7 @@ func updateSender(u telegram.Update) (*telegram.Message, int64) {
 }
 
 type queued struct {
+	referenceIDs    []int64
 	id              int64
 	user            int64
 	busyRetries     int
@@ -198,14 +200,15 @@ type albumKey struct {
 }
 
 type pendingAlbum struct {
-	key       albumKey
-	ownerID   int64
-	startedAt time.Time
-	version   uint64
-	messages  []telegram.Message
-	caption   string
-	reply     *telegram.Message
-	timer     *time.Timer
+	referenceIDs []int64
+	key          albumKey
+	ownerID      int64
+	startedAt    time.Time
+	version      uint64
+	messages     []telegram.Message
+	caption      string
+	reply        *telegram.Message
+	timer        *time.Timer
 }
 
 type albumEvent struct {
@@ -814,6 +817,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 	}
 	wake := make(chan struct{}, 1)
 	var pollBackoff time.Duration
+	var nextHeartbeat time.Time
 	go func() {
 		defer b.wg.Done()
 		for ctx.Err() == nil {
@@ -823,7 +827,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				b.fail(err)
 				return
 			}
-			updates, err := tg.GetUpdates(ctx, offset)
+			updates, err := tg.GetUpdates(ctx, offset, cfg.PersonalChat)
 			if err != nil {
 				if ctx.Err() != nil {
 					return
@@ -836,9 +840,18 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				continue
 			}
 			pollBackoff = 0
+			if b.cfg.PersonalChat && time.Now().After(nextHeartbeat) {
+				if err := db.RecordPoll(time.Now()); err != nil {
+					b.fail(err)
+					return
+				}
+				nextHeartbeat = time.Now().Add(time.Minute)
+			}
 			for _, u := range updates {
 				var err error
-				if b.authorizedTarget(u) == nil {
+				if u.MessageReaction != nil {
+					err = b.acceptReaction(u)
+				} else if b.authorizedTarget(u) == nil {
 					err = db.AcceptIgnored(u.UpdateID)
 				} else {
 					if u.Message != nil {
@@ -1293,6 +1306,9 @@ func (b *Bridge) deliver(ctx context.Context) error {
 				err = b.db.MarkOutputDelivered(o.ID, message.MessageID, o.Header, o.FinalActions)
 			} else {
 				err = b.db.MarkOutput(o.ID, state)
+			}
+			if err == nil && state == store.OutboxDone {
+				b.recordPersonalDelivery(o, message)
 			}
 			if err != nil {
 				b.storeLog.Error("outbox state persistence failed", "event", "outbox_state_write_failed", "outbox_id", o.ID, "chat_id", o.Chat, "thread_id", o.Thread, "state", string(state))
@@ -4254,7 +4270,7 @@ func (w *worker) dispatch() {
 }
 
 func (w *worker) sendRootPrompt(client *omp.Client, q queued, admission *goalCommand, through uint64) {
-	fields := map[string]any{"message": q.text}
+	fields := map[string]any{"message": w.withReactionContext(q, client.FrameLimit())}
 	if len(q.images) > 0 {
 		fields["images"] = q.images
 	}
@@ -4335,6 +4351,7 @@ func (w *worker) finishPromptSubmission(result operationResult) {
 		return
 	}
 	if p != nil {
+		w.admitReferences(p.q)
 		w.drainPromptEvents(p, result.events)
 		// A correlated local result or a post-ACK terminal event can finish
 		// the root before the actor handles the acknowledgment itself.
@@ -4634,7 +4651,7 @@ func (w *worker) enqueuePreparedPrompt(in incoming, prompt, displayText string) 
 	if !w.consumeFinalAction() {
 		return
 	}
-	w.queue = append(w.queue, queued{id: in.id, user: in.msg.From.ID, replyTo: in.msg.MessageID, text: prompt, displayText: displayText})
+	w.queue = append(w.queue, queued{id: in.id, user: in.msg.From.ID, replyTo: in.msg.MessageID, text: prompt, displayText: displayText, referenceIDs: in.referenceIDs})
 }
 func (w *worker) logQueuedTaskComplete(inboxID int64, result string) {
 	if inboxID == 0 {

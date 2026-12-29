@@ -55,13 +55,13 @@ func testPersonalUploads(t *testing.T, thread int64) {
 	if err := os.WriteFile(path, sticker, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendSticker(t.Context(), 7, thread, path); err != nil {
-		t.Fatal(err)
+	if m, err := client.SendSticker(t.Context(), 7, thread, path); err != nil || m.MessageID != 9 {
+		t.Fatalf("sticker id=%d err=%v", m.MessageID, err)
 	}
 	if err := os.Symlink(path, path+".link"); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendSticker(t.Context(), 7, thread, path+".link"); err == nil {
+	if _, err := client.SendSticker(t.Context(), 7, thread, path+".link"); err == nil {
 		t.Fatal("accepted a sticker symlink")
 	}
 	f, err := os.CreateTemp(t.TempDir(), "voice")
@@ -72,13 +72,13 @@ func testPersonalUploads(t *testing.T, thread int64) {
 	if _, err := f.Write(voice); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendVoice(t.Context(), 7, thread, f); err != nil {
-		t.Fatal(err)
+	if m, err := client.SendVoice(t.Context(), 7, thread, f); err != nil || m.MessageID != 9 {
+		t.Fatalf("voice id=%d err=%v", m.MessageID, err)
 	}
 	if _, err := f.WriteAt([]byte("not Opus"), 28); err != nil {
 		t.Fatal(err)
 	}
-	if err := client.SendVoice(t.Context(), 7, thread, f); err == nil {
+	if _, err := client.SendVoice(t.Context(), 7, thread, f); err == nil {
 		t.Fatal("uploaded non-Opus output")
 	}
 }

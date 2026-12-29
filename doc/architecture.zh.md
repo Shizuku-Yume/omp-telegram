@@ -174,6 +174,8 @@ Linux 上通过 [`startProcess`](../internal/omp/process_linux.go) 启动的原�
 
 SQLite 轨迹只存展示信息. 每任务最多 240 步, 每话题最多 100 条, 全库最多 1000 条. 不存原始工具参数, 结果或未标为公开的思考. 附件引用随 outbox 记录过期. 重发使用原 Telegram 消息, 不接受文件路径.
 
+个人模式每分钟至多一次以 Unix 秒记录 `meta.last_poll_ok`, 包含成功但无更新的长轮询. `personal_references` 存放按话题隔离的不透明引用, 不复制聊天记录. 每话题最多 512 条, 总计 8192 条. 只索引已接纳的本人消息和已确认的回复, 不索引命令、受保护消息和投递失败的记录. `telegram_social` 可在队列留存期内查找原文, 凭 `ref` 引用或添加表情. 只接收本人对已知消息的表情反馈, 作为可选上下文而非新消息. Bot API 通常要求管理员权限才推送表情. 相册和圆形视频限工作区内的文件. 已确认的媒体回复不再补发文字回执.
+
 可选[个人适配器](../internal/bridge/panel_companion.go) 调用 `activity_command panel ACTION`, stdin 为空或 JSON 对象, stdout 返回至多 128 KiB 的 `data` 或 `error` JSON. 只允许列出的日程, 记忆和近况动作. 读超时 8 秒, 写超时 25 秒, 断线不重放. 成功操作提醒时可返回 `applied: true` 收起原按钮. `widget` 动作用 `verb:occurrence:message_id` 核对回执.
 
 Bridge 直接执行 [`activity_command`](../internal/bridge/activity.go), 传入 `action` 和 `id` 两个参数. 初始动作 `activity` 和 `reminders` 的 ID 为空字符串. 环境仅含 `HOME`, `PATH=/usr/local/bin:/usr/bin:/bin` 和 `PYTHONDONTWRITEBYTECODE=1`. 外部程序负责提醒状态, 过期和去重, 须在 3 秒内成功退出并向 stdout 输出最多 32 KiB 的 JSON, 例如:

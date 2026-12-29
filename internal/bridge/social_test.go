@@ -29,7 +29,7 @@ func TestSocialRequestBoundaries(t *testing.T) {
 			t.Errorf("accepted unsafe request %s", raw)
 		}
 	}
-	voice := socialRequest{Action: "voice", Value: strings.Repeat("文", 500)}
+	voice := socialRequest{Action: "voice", Value: strings.Repeat("文", 4000)}
 	if b.socialProblem(voice, 9) != "" {
 		t.Fatal("voice limit counted bytes instead of characters")
 	}

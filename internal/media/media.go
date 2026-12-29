@@ -17,6 +17,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"unicode"
@@ -326,7 +327,41 @@ func imageInput(ctx context.Context, file *os.File) ([]Image, string) {
 
 // Snapshot copies a confined regular workspace file into a private read-only
 // spool file. The caller owns Path after success; remove it after delivery.
-func Snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption string) (result File, err error) {
+func Snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption string) (File, error) {
+	return snapshot(ctx, workspace, spoolRoot, path, kind, caption, false)
+}
+
+// PersonalSnapshot applies the same privacy boundary to documents, photos,
+// albums and video notes. Inspect the opened descriptor, not an alias supplied
+// to the tool. A multiply linked file has no unambiguous source directory.
+func PersonalSnapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption string) (File, error) {
+	return snapshot(ctx, workspace, spoolRoot, path, kind, caption, true)
+}
+
+var workbookPage = regexp.MustCompile(`(?i)/[a-f0-9]{16}/[0-9]+-[^/]+-[a-f0-9]+\.md$`)
+
+func personalSourceAllowed(source *os.File, info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Nlink != 1 {
+		return false
+	}
+	path, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", source.Fd()))
+	if err != nil || !filepath.IsAbs(path) || strings.HasSuffix(path, " (deleted)") || workbookPage.MatchString(path) {
+		return false
+	}
+	for {
+		_, rest, found := strings.Cut(path, "/我的东西/")
+		if !found {
+			return true
+		}
+		if !strings.HasPrefix(rest, "想给主人看的东西/") {
+			return false
+		}
+		path = rest
+	}
+}
+
+func snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption string, personal bool) (result File, err error) {
 	limit := MaxDocumentBytes
 	if kind == "photo" {
 		limit = MaxPhotoBytes
@@ -376,6 +411,9 @@ func Snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption str
 	if err != nil || !info.Mode().IsRegular() {
 		return File{}, errors.New("attachment must be a regular file")
 	}
+	if personal && !personalSourceAllowed(source, info) {
+		return File{}, errors.New("不能发送私人记录或无法核实来源的文件.")
+	}
 	if info.Size() > limit {
 		return File{}, errors.New("attachment exceeds the upload size limit")
 	}
@@ -412,7 +450,8 @@ func Snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption str
 		return File{}, errors.New("attachment exceeds the upload size limit")
 	}
 	finalInfo, statErr := source.Stat()
-	if statErr != nil || !finalInfo.Mode().IsRegular() || finalInfo.Size() != info.Size() || !finalInfo.ModTime().Equal(info.ModTime()) || n != info.Size() {
+	if statErr != nil || !finalInfo.Mode().IsRegular() || finalInfo.Size() != info.Size() || !finalInfo.ModTime().Equal(info.ModTime()) || n != info.Size() ||
+		personal && !personalSourceAllowed(source, finalInfo) {
 		return File{}, errors.New("attachment changed during snapshot")
 	}
 	if kind == "photo" {

@@ -284,6 +284,9 @@ func (w *worker) finishSteer(id string, state store.InboxState) bool {
 		w.cancel()
 		return false
 	}
+	if state == store.InboxDone && w.personal() {
+		w.admitReference(r.inboxID, state, false)
+	}
 	delete(w.steers, id)
 	w.log.LogAttrs(context.Background(), slog.LevelInfo, "steer completed", slog.String("event", "steer_complete"), slog.String("result", string(state)), slog.Int64("inbox_id", r.inboxID), slog.Int64("root_inbox_id", r.rootID), slog.Int64("generation", r.generation), slog.Uint64("turn", r.turn), slog.Uint64("client_id", r.clientID))
 	return true

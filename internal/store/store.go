@@ -523,6 +523,9 @@ UPDATE inbox SET task_submission=1 WHERE state='submitted';`)
 	if e = ensurePanelSessionSchema(tx); e != nil {
 		return e
 	}
+	if _, e = tx.Exec(referenceSchema); e != nil {
+		return e
+	}
 	if _, e = tx.Exec(timelineSchema); e != nil {
 		return e
 	}
@@ -857,6 +860,12 @@ ON CONFLICT(bot,chat,thread) DO UPDATE SET preset_index=excluded.preset_index,ar
 		return err
 	}
 	return tx.Commit()
+}
+
+// RecordPoll covers successful long polls even when there was no user traffic.
+func (s *Store) RecordPoll(at time.Time) error {
+	_, err := s.DB.Exec(`INSERT INTO meta(key,value) VALUES('last_poll_ok',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, at.Unix())
+	return err
 }
 
 func (s *Store) Offset() (int64, error) {

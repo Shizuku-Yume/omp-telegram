@@ -203,6 +203,7 @@ func (w *worker) collectAlbum(in incoming) {
 			return
 		}
 		album.messages = append(album.messages, message)
+		album.referenceIDs = append(album.referenceIDs, in.id)
 		caption := albumCaption(album.messages)
 		if strings.TrimSpace(caption) != "" {
 			album.caption = caption
@@ -410,6 +411,7 @@ func (w *worker) sealAlbum(result albumEvent) {
 	album.reply = reply
 	q := &w.queue[index]
 	q.replyTo = messages[0].MessageID
+	q.referenceIDs = album.referenceIDs
 	q.reply = reply
 	q.displayText = strings.TrimSpace(caption)
 	w.startMediaPreparation(album.ownerID, messages, true)
@@ -1031,6 +1033,10 @@ func (w *worker) hostSend(event rpcEvent) {
 	w.hostRequests[event.ID] = cancel
 	workspace, generation := w.binding.Workspace, w.binding.Generation
 	spool := filepath.Join(w.b.cfg.DataDir, "attachments", "outbox")
+	snapshot := media.Snapshot
+	if w.personal() {
+		snapshot = media.PersonalSnapshot
+	}
 	mediaLogger := w.mediaTaskLogger(w.active)
 	w.background.Add(1)
 	go func() {
@@ -1040,7 +1046,7 @@ func (w *worker) hostSend(event rpcEvent) {
 		var err error
 		select {
 		case w.b.mediaSlots <- struct{}{}:
-			file, err = media.Snapshot(ctx, workspace, spool, request.Path, request.Kind, request.Caption)
+			file, err = snapshot(ctx, workspace, spool, request.Path, request.Kind, request.Caption)
 			<-w.b.mediaSlots
 		case <-ctx.Done():
 			err = ctx.Err()

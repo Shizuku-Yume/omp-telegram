@@ -59,26 +59,27 @@ type ExternalReplyInfo struct {
 }
 
 type Message struct {
-	MessageID         int64              `json:"message_id"`
-	Date              int64              `json:"date,omitempty"`
-	MessageThreadID   int64              `json:"message_thread_id"`
-	From              *User              `json:"from"`
-	Chat              Chat               `json:"chat"`
-	Text              string             `json:"text"`
-	RichMessage       json.RawMessage    `json:"rich_message,omitempty"`
-	Caption           string             `json:"caption"`
-	Photo             []PhotoSize        `json:"photo"`
-	Document          *Document          `json:"document"`
-	Video             *Video             `json:"video,omitempty"`
-	Voice             *Voice             `json:"voice,omitempty"`
-	WebAppData        *WebAppData        `json:"web_app_data,omitempty"`
-	MediaGroupID      string             `json:"media_group_id"`
-	ReplyToMessage    *Message           `json:"reply_to_message"`
-	ReplyMarkup       *Keyboard          `json:"reply_markup,omitempty"`
-	ExternalReply     *ExternalReplyInfo `json:"external_reply,omitempty"`
-	Quote             *TextQuote         `json:"quote"`
-	ForumTopicCreated *ForumTopicCreated `json:"forum_topic_created,omitempty"`
-	ForumTopicEdited  *ForumTopicEdited  `json:"forum_topic_edited,omitempty"`
+	MessageID           int64              `json:"message_id"`
+	HasProtectedContent bool               `json:"has_protected_content,omitempty"`
+	Date                int64              `json:"date,omitempty"`
+	MessageThreadID     int64              `json:"message_thread_id"`
+	From                *User              `json:"from"`
+	Chat                Chat               `json:"chat"`
+	Text                string             `json:"text"`
+	RichMessage         json.RawMessage    `json:"rich_message,omitempty"`
+	Caption             string             `json:"caption"`
+	Photo               []PhotoSize        `json:"photo"`
+	Document            *Document          `json:"document"`
+	Video               *Video             `json:"video,omitempty"`
+	Voice               *Voice             `json:"voice,omitempty"`
+	WebAppData          *WebAppData        `json:"web_app_data,omitempty"`
+	MediaGroupID        string             `json:"media_group_id"`
+	ReplyToMessage      *Message           `json:"reply_to_message"`
+	ReplyMarkup         *Keyboard          `json:"reply_markup,omitempty"`
+	ExternalReply       *ExternalReplyInfo `json:"external_reply,omitempty"`
+	Quote               *TextQuote         `json:"quote"`
+	ForumTopicCreated   *ForumTopicCreated `json:"forum_topic_created,omitempty"`
+	ForumTopicEdited    *ForumTopicEdited  `json:"forum_topic_edited,omitempty"`
 }
 
 // HasAttachment reports whether this message carries downloadable task input.
@@ -135,11 +136,12 @@ type MessageGenerationStopped struct {
 }
 
 type Update struct {
-	WidgetQuery   *WidgetQuery              `json:"widget_query,omitempty"`
-	Stopped       *MessageGenerationStopped `json:"stopped_message_generation,omitempty"`
-	UpdateID      int64                     `json:"update_id"`
-	Message       *Message                  `json:"message"`
-	CallbackQuery *CallbackQuery            `json:"callback_query"`
+	MessageReaction *MessageReactionUpdated   `json:"message_reaction,omitempty"`
+	WidgetQuery     *WidgetQuery              `json:"widget_query,omitempty"`
+	Stopped         *MessageGenerationStopped `json:"stopped_message_generation,omitempty"`
+	UpdateID        int64                     `json:"update_id"`
+	Message         *Message                  `json:"message"`
+	CallbackQuery   *CallbackQuery            `json:"callback_query"`
 }
 
 type DisabledButton struct{}
@@ -173,6 +175,7 @@ type ReplyKeyboardRemove struct {
 }
 
 type SendOptions struct {
+	RequireReply     bool   // Never silently drop an explicitly selected original.
 	Header           string // Optional Markdown header for text messages only.
 	ReplyToMessageID int64
 	Keyboard         *Keyboard
@@ -378,11 +381,15 @@ func (c *Client) SetChatCommands(ctx context.Context, chatID int64, commands []B
 	}, nil, true)
 }
 
-func (c *Client) GetUpdates(ctx context.Context, offset int64) ([]Update, error) {
+func (c *Client) GetUpdates(ctx context.Context, offset int64, personal bool) ([]Update, error) {
 	var updates []Update
+	allowed := []string{"message", "callback_query", "stopped_message_generation", "widget_query"}
+	if personal {
+		allowed = append(allowed, "message_reaction")
+	}
 	err := c.call(ctx, "getUpdates", map[string]any{
 		"offset": offset, "timeout": 30,
-		"allowed_updates": []string{"message", "callback_query", "stopped_message_generation", "widget_query"},
+		"allowed_updates": allowed,
 	}, &updates, true)
 	return updates, err
 }
@@ -515,7 +522,7 @@ func sendWithReplyFallback(logger *slog.Logger, chatID, threadID int64, options 
 		return Message{}, deliveryFailure(errors.New("reply markup options are mutually exclusive"), false)
 	}
 	message, err := send(options)
-	if err == nil || options.ReplyToMessageID == 0 || !replyRejected(err) {
+	if err == nil || options.RequireReply || options.ReplyToMessageID == 0 || !replyRejected(err) {
 		return message, err
 	}
 	logger.Warn("reply target unavailable; retrying without reply", "event", "reply_fallback", "chat_id", chatID, "thread_id", threadID, "reason", reasonReplyTargetNotFound, "api_code", http.StatusBadRequest)

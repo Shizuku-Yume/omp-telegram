@@ -67,6 +67,7 @@ type Bridge struct {
 	commandMenus         commandMenuState
 	panelCalls           chan *panelCall
 	maintenance          sync.RWMutex
+	quality              *qualityRecorder
 	widgetMu             sync.Mutex
 	display              atomic.Pointer[panelDisplay]
 	languageMu           sync.Mutex
@@ -79,6 +80,7 @@ type Bridge struct {
 	quickActionsInstance string
 }
 type incoming struct {
+	received     time.Time
 	referenceIDs []int64
 	id           int64
 	msg          *telegram.Message
@@ -139,6 +141,7 @@ func updateSender(u telegram.Update) (*telegram.Message, int64) {
 }
 
 type queued struct {
+	received        time.Time
 	referenceIDs    []int64
 	id              int64
 	user            int64
@@ -274,6 +277,7 @@ const (
 )
 
 type taskState struct {
+	qualityTurn           qualityTurn
 	active, activeReplyTo int64
 	owner                 int64
 	rootEpoch             uint64
@@ -769,6 +773,8 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 			cancel()
 			return err
 		}
+		b.startQuality()
+		defer b.stopQuality()
 	}
 	if err := b.initializeArgsSelection(); err != nil {
 		cancel()
@@ -890,6 +896,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 					raw, err = json.Marshal(u)
 					if err == nil {
 						if b.ownerContact(u.Message) {
+							b.qualityReceived(u.UpdateID)
 							err = db.AcceptContact(u.UpdateID, raw, u.Message.MessageThreadID)
 						} else {
 							err = db.Accept(u.UpdateID, raw)
@@ -1019,7 +1026,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				w = b.launchWorker(ctx, key, binding, false, nil)
 				workers[key] = w
 			}
-			input := incoming{id: in.ID, msg: m, callback: u.CallbackQuery, widget: u.WidgetQuery}
+			input := incoming{id: in.ID, msg: m, callback: u.CallbackQuery, widget: u.WidgetQuery, received: b.qualityReceipt(in.ID)}
 			if u.Stopped != nil {
 				input.stopDraft = u.Stopped.DraftID
 			}
@@ -1358,6 +1365,7 @@ func (b *Bridge) deliver(ctx context.Context) error {
 				slog.Int64("outbox_id", o.ID), slog.Int64("chat_id", o.Chat), slog.Int64("thread_id", o.Thread),
 				slog.String("kind", o.Kind), slog.Int64("attempt_count", o.AttemptCount), slog.Int64("server_retry_count", o.ServerRetryCount), slog.Int("api_code", apiCode))
 		}
+		b.qualityDelivery(target{o.Chat, o.Thread}, state)
 		if clearBtwKeyboard {
 			// Cleanup is best-effort and must not change the persisted send result.
 			cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -3822,7 +3830,7 @@ func (w *worker) handle(in incoming) {
 			return
 		}
 	}
-	if in.msg.HasAttachment() {
+	if in.msg.HasAttachment() || w.quotedMediaPrompt(in.msg) {
 		if in.msg.MediaGroupID != "" {
 			w.collectAlbum(in)
 			return
@@ -4664,6 +4672,7 @@ func (w *worker) beginRootSubmission(q queued) {
 	w.resetIdleProbe()
 	w.clearAwaitingContinuation()
 	w.progress = progressState{StartedAt: time.Now(), ActiveTools: make(map[string]progressTool)}
+	w.qualityTurn.received = q.received
 	w.logTaskSubmit(q.id)
 	w.progressSuppressed = false
 	w.resetAssistantResult()
@@ -4710,7 +4719,7 @@ func (w *worker) enqueuePreparedPrompt(in incoming, prompt, displayText string) 
 	if !w.consumeFinalAction() {
 		return
 	}
-	w.queue = append(w.queue, queued{id: in.id, user: in.msg.From.ID, replyTo: in.msg.MessageID, text: prompt, displayText: displayText, referenceIDs: in.referenceIDs})
+	w.queue = append(w.queue, queued{id: in.id, user: in.msg.From.ID, replyTo: in.msg.MessageID, text: prompt, displayText: displayText, referenceIDs: in.referenceIDs, received: in.received})
 }
 func (w *worker) logQueuedTaskComplete(inboxID int64, result string) {
 	if inboxID == 0 {
@@ -5482,6 +5491,7 @@ func (w *worker) processEvent(raw []byte, beforeAck bool) {
 	if w.taskRunning() && w.showThinkingPreview() {
 		w.updateThinkingPreview(e)
 	}
+	w.qualityEvent(e)
 	w.timelineCompactEvent(e.Type, raw)
 	if w.taskRunning() && w.collectTrace() {
 		w.traceEvent(e, raw)

@@ -44,6 +44,7 @@ type mediaResult struct {
 	id, generation int64
 	attempt        uint64
 	input          media.Input
+	quoted         string
 	skillCaption   string
 	err            error
 	logger         *slog.Logger
@@ -138,11 +139,25 @@ func (w *worker) cancelHostRequests() {
 
 // Reject unsupported voice notes before they can consume a follow-up or join an album.
 func (w *worker) rejectVoice(in incoming) bool {
+	if in.msg.Audio != nil || in.msg.VideoNote != nil {
+		if !w.companionInput(in.msg) || !normalizeRecording(in.msg) {
+			w.mark(in.id, "ignored")
+			return true
+		}
+	}
 	if in.msg.Voice == nil {
 		return false
 	}
 	if !w.personalInput(in.msg) {
 		w.mark(in.id, "ignored")
+		return true
+	}
+	if w.companionInput(in.msg) && w.b.cfg.SpeechCommand != "" {
+		if media.CompanionVoice(*in.msg, w.b.cfg.SpeechCommand) {
+			return false
+		}
+		w.mark(in.id, store.InboxCancelled)
+		w.say(w.b.local("Send a standalone voice note of at most one hour and 20 MB.", "请单独发送不超过 1 小时和 20 MB 的语音。"))
 		return true
 	}
 	if err := media.ValidateVoice(*in.msg, w.b.cfg.SpeechCommand); err != nil {
@@ -157,11 +172,14 @@ func (w *worker) queueMedia(in incoming) {
 	w.initMedia()
 	message := *in.msg
 	displayText := strings.TrimSpace(message.Caption)
+	if !message.HasAttachment() {
+		displayText = strings.TrimSpace(message.Text)
+	}
 	user := int64(0)
 	if message.From != nil {
 		user = message.From.ID
 	}
-	w.queue = append(w.queue, queued{id: in.id, user: user, replyTo: message.MessageID, displayText: displayText, reply: &message, preparing: true, mediaGeneration: w.binding.Generation})
+	w.queue = append(w.queue, queued{id: in.id, received: in.received, user: user, replyTo: message.MessageID, displayText: displayText, reply: &message, preparing: true, mediaGeneration: w.binding.Generation})
 	w.startMediaPreparation(in.id, []telegram.Message{message}, false)
 }
 
@@ -256,7 +274,7 @@ func (w *worker) collectAlbum(in incoming) {
 		caption:   message.Caption,
 	}
 	w.albums[key] = album
-	w.queue = append(w.queue, queued{id: in.id, user: user, replyTo: message.MessageID, displayText: displayText, albumKey: key, album: true, preparing: true, mediaGeneration: w.binding.Generation})
+	w.queue = append(w.queue, queued{id: in.id, received: in.received, user: user, replyTo: message.MessageID, displayText: displayText, albumKey: key, album: true, preparing: true, mediaGeneration: w.binding.Generation})
 	w.log.Info("album member collected", "event", "album_collect", "inbox_id", in.id, "count", 1)
 	w.scheduleAlbum(album)
 }
@@ -485,6 +503,7 @@ func (w *worker) startMediaPreparation(id int64, messages []telegram.Message, al
 	} else {
 		skillCaption = takeSkillCaption(members, w.b.bot.Username)
 	}
+	companion := w.companionMedia(members)
 	dataDir := w.b.cfg.DataDir
 	owner := media.IncomingOwner{SessionID: w.sessionID, Workspace: w.binding.Workspace}
 	mediaLogger := w.mediaTaskLogger(id)
@@ -493,10 +512,16 @@ func (w *worker) startMediaPreparation(id int64, messages []telegram.Message, al
 		defer w.background.Done()
 		defer cancel()
 		var prepared media.Input
+		var quoted string
 		var err error
 		select {
 		case w.b.mediaSlots <- struct{}{}:
-			if album {
+			if companion != nil {
+				if len(companion.Quoted) == 1 {
+					companion.Quoted = w.quotedAlbum(ctx, companion.Quoted[0])
+				}
+				prepared, quoted, err = companion.Prepare(ctx, w.b.tg, dataDir, members, album)
+			} else if album {
 				prepared, err = media.PrepareAlbum(ctx, w.b.tg, dataDir, members)
 			} else if members[0].Voice != nil {
 				prepared, err = media.PrepareVoice(ctx, w.b.tg, dataDir, members[0], speechCommand)
@@ -510,11 +535,16 @@ func (w *worker) startMediaPreparation(id int64, messages []telegram.Message, al
 		if err == nil && prepared.Directory != "" {
 			if ownerErr := media.WriteIncomingOwner(dataDir, prepared.Directory, owner); ownerErr != nil {
 				w.b.discardIncoming(prepared.Directory, mediaLogger)
-				prepared = media.Input{}
-				err = media.ErrCannotSaveIncomingAttachmentSessionOwner
+				if !members[0].HasAttachment() {
+					prepared = media.Input{Text: strings.TrimSpace(members[0].Text)}
+					quoted = "引用附件不可用。"
+				} else {
+					prepared = media.Input{}
+					err = media.ErrCannotSaveIncomingAttachmentSessionOwner
+				}
 			}
 		}
-		result := mediaResult{id: id, generation: generation, attempt: attempt, input: prepared, skillCaption: skillCaption, err: err, logger: mediaLogger, album: album, count: len(members)}
+		result := mediaResult{id: id, generation: generation, attempt: attempt, input: prepared, quoted: quoted, skillCaption: skillCaption, err: err, logger: mediaLogger, album: album, count: len(members)}
 		select {
 		case w.mediaResults <- result:
 		case <-w.ctx.Done():
@@ -808,7 +838,7 @@ func (w *worker) preparedMedia(result mediaResult) {
 	q := &w.queue[index]
 	w.b.retainIncoming(result.input.Directory)
 	q.preparing = false
-	q.text = preparePromptText(q.reply, result.input.Text)
+	q.text = prepareMediaPrompt(q.reply, result.input.Text, result.quoted)
 	if result.skillCaption != "" {
 		q.text = result.skillCaption + "\n\n" + q.text
 	}

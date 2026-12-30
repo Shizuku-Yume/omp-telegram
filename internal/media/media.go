@@ -75,7 +75,7 @@ func Prepare(ctx context.Context, client *telegram.Client, dataDir string, messa
 	if !message.HasAttachment() {
 		return Input{Text: message.Text}, nil
 	}
-	return prepareMessages(ctx, client, dataDir, []telegram.Message{message}, false, "")
+	return prepareMessages(ctx, client, dataDir, []telegram.Message{message}, false, "", nil)
 }
 
 // PrepareAlbum downloads an ordered set of supported attachments into one
@@ -84,7 +84,7 @@ func PrepareAlbum(ctx context.Context, client *telegram.Client, dataDir string, 
 	if len(messages) == 0 {
 		return Input{}, ErrAlbumNoAttachments
 	}
-	return prepareMessages(ctx, client, dataDir, messages, true, "")
+	return prepareMessages(ctx, client, dataDir, messages, true, "", nil)
 }
 
 type preparedAttachment struct {
@@ -96,9 +96,9 @@ type downloader interface {
 	Download(context.Context, string, string, int64) error
 }
 
-func prepareMessages(ctx context.Context, client downloader, dataDir string, messages []telegram.Message, album bool, speechCommand string) (result Input, err error) {
+func prepareMessages(ctx context.Context, client downloader, dataDir string, messages []telegram.Message, album bool, speechCommand string, companion *Companion) (result Input, err error) {
 	for _, message := range messages {
-		if !message.HasAttachment() || message.Voice != nil && (album || speechCommand == "") {
+		if !message.HasAttachment() || message.Voice != nil && (album || speechCommand == "" && companion == nil) {
 			return Input{}, ErrUnsupportedAlbumMember
 		}
 	}
@@ -115,7 +115,7 @@ func prepareMessages(ctx context.Context, client downloader, dataDir string, mes
 		return Input{}, ErrCannotCreateAttachmentDirectory
 	}
 	defer func() {
-		if err != nil || speechCommand != "" {
+		if err != nil || result.Directory == "" {
 			_ = root.RemoveAll(rel)
 		}
 	}()
@@ -139,6 +139,10 @@ func prepareMessages(ctx context.Context, client downloader, dataDir string, mes
 
 	if speechCommand != "" {
 		return transcribeVoice(ctx, client, filepath.Join(inboxRoot, rel), messages[0], speechCommand)
+	}
+
+	if companion != nil {
+		return companion.download(ctx, client, dir, filepath.Join(inboxRoot, rel), messages, album)
 	}
 
 	var images []Image

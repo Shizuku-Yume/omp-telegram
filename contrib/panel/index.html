@@ -149,7 +149,7 @@ const launch = new URLSearchParams(location.search);
 const fragment = new URLSearchParams(location.hash.slice(1));
 let app = window.Telegram?.WebApp || {initData:fragment.get('tgWebAppData')};
 window.panelPages = Object.create(null);
-const assets = {sessions:'sessions', context:'sessions', queue:'sessions', models:'models', thinking:'models', status:'models', reminders:'calendar', activity:'calendar', memory:'memory', timeline:'timeline', artifacts:'artifacts', ask:'ask', widget:'widget'};
+const assets = {sessions:'sessions', context:'sessions', queue:'sessions', models:'models', thinking:'models', status:'models', reminders:'calendar', activity:'calendar', memory:'memory', timeline:'timeline', artifacts:'artifacts', ask:'ask', widget:'widget',studio:'studio'};
 const loaded = new Map();
 let versions;
 function ensurePage(name) {
@@ -170,7 +170,7 @@ const $ = selector => document.querySelector(selector);
 const screen = $('#content'), notice = $('#notice'), back = $('#back'), refresh = $('#refresh');
 let content = screen, stagedHome;
 const dialog = $('dialog');
-const titles = {home:'快捷面板', sessions:'会话管理', queue:'任务队列', models:'切换模型', thinking:'思考等级', status:'会话状态', display:'显示偏好', reminders:'我的日程', activity:'睦睦的近况', memory:'记忆', artifacts:'成果', timeline:'任务轨迹', context:'上下文', ask:'等待回答', widget:'提醒卡片'};
+const titles = {home:'快捷面板', sessions:'会话管理', queue:'任务队列', models:'切换模型', thinking:'思考等级', status:'会话状态', display:'显示偏好', reminders:'我的日程', activity:'睦睦的近况', memory:'记忆', artifacts:'成果', timeline:'任务轨迹', context:'上下文', ask:'等待回答', widget:'提醒卡片',studio:'睦睦的作品'};
 const paths = {
   back: 'M15 5l-7 7 7 7', next: 'M9 5l7 7-7 7', down: 'M5 9l7 7 7-7', check: 'M4 12l5 5L20 6',
   refresh: 'M20 10a8 8 0 1 0-1 7 M20 4v6h-6', plus: 'M12 5v14M5 12h14',
@@ -231,6 +231,7 @@ function topicName() {
 }
 function scope() {
   if (page === 'display') return '适用于所有私聊话题';
+  if (page==='studio') return '仅你和睦睦可见';
   if (['reminders','activity','memory','widget'].includes(page)) return '全部话题';
   return topicName();
 }
@@ -263,6 +264,7 @@ function invalidate() {
   reads.clear();
 }
 function denied(message) {
+  panelPages.closeStudio?.();
   invalidate();
   clearLink();
   if (dialog.open) dialog.close();
@@ -369,8 +371,8 @@ function remember(thread) {
   try {localStorage.setItem(topicKey,String(thread))} catch { /* Optional preference. */ }
 }
 function clearLink() {
-  if (!launch.has('ask')) return;
-  launch.delete('ask'); launch.delete('page'); launch.delete('thread');
+  if (!launch.has('ask') && launch.get('page')!=='studio') return;
+  for(const key of ['ask','page','thread','slug','version']) launch.delete(key);
   history.replaceState(null,'',location.pathname+location.hash);
 }
 async function dashboard(thread,action='dashboard') {
@@ -389,6 +391,7 @@ function acceptHome(data) {
   homeAt=Date.now();
 }
 function showHome() {
+  panelPages.closeStudio?.();
   page='home';
   content=screen;
   visibleAt=homeAt;
@@ -437,6 +440,7 @@ async function load(target, thread = home?.thread ?? 0, force=false) {
   if (target!=='queue') draft='';
   if (target!=='reminders') reminderPage='';
   if (target!=='ask') clearLink();
+  if (page==='studio' && target!=='studio') panelPages.closeStudio?.();
   if (target==='reminders' || target==='activity') calendarAt=0;
   page=target;
   screen.replaceChildren(...stage.childNodes);
@@ -495,6 +499,10 @@ function renderHome() {
   }
   tile('display','显示');
   content.replaceChildren(overview,attention,quicks,grid);
+  if(home.hasActivity && home.thread===0) {
+    const row=button('row',()=>openPage('studio'), icon('artifacts'),copy('睦睦的作品'),icon('next'));
+    content.append(card(row));
+  }
 }
 function onHome(id) {
   return page==='home' && revision===id && !refresh.hidden && !document.hidden;
@@ -674,9 +682,10 @@ window.addEventListener('offline',()=>{disconnected=true;network()});
 function start() {
   return run(async()=>{
     const direct=launch.get('page')==='ask' && launch.has('ask');
+    const artwork=launch.get('page')==='studio';
     const raw=launch.get('thread');
     const valid=raw!==null && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw));
-    const thread=valid ? Number(raw) : direct ? 0 : savedThread();
+    const thread=artwork ? 0 : valid ? Number(raw) : direct ? 0 : savedThread();
     let current, warning='';
     try {current=await dashboard(thread)}
     catch (error) {
@@ -688,6 +697,10 @@ function start() {
     acceptHome(current);
     restored=!direct && !valid && !!current.thread;
     showHome();
+    if(artwork) {
+      try {await load('studio')} finally {clearLink()}
+      return;
+    }
     if (direct && !warning && valid && launch.get('ask')) {
       try {await load('ask')}
       catch (error) {clearLink();throw error}

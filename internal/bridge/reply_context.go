@@ -68,6 +68,13 @@ func extractReplyContext(message *telegram.Message) ReplyContext {
 		ctx.Kind = replyContextKindVideo
 		ctx.MediaName = reply.Video.FileName
 		ctx.Text = caption
+	case reply.VideoNote != nil:
+		ctx.Kind = replyContextKindVideo
+		ctx.Text = caption
+	case reply.Audio != nil:
+		ctx.Kind = replyContextKindDocument
+		ctx.MediaName = reply.Audio.FileName
+		ctx.Text = caption
 	case reply.Document != nil:
 		ctx.Kind = replyContextKindDocument
 		ctx.MediaName = reply.Document.FileName
@@ -92,7 +99,14 @@ func formatReplyContext(ctx ReplyContext) string {
 }
 
 func preparePromptText(message *telegram.Message, current string) string {
+	return prepareMediaPrompt(message, current, "")
+}
+
+func prepareMediaPrompt(message *telegram.Message, current, quoted string) string {
 	context := formatReplyContext(extractReplyContext(message))
+	if quoted != "" && context != "" {
+		context = strings.TrimSuffix(context, replyContextEnd) + escapeReplyContextField(quoted) + "\n" + replyContextEnd
+	}
 	if context == "" {
 		return current
 	}

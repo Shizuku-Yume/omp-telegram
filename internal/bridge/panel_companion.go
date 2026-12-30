@@ -50,12 +50,17 @@ func (b *Bridge) panelCompanion(p *panelCall) {
 	var response struct {
 		Data  json.RawMessage `json:"data"`
 		Error string          `json:"error"`
+		Code  string          `json:"code"`
 	}
 	if err = cmd.Wait(); err != nil || readErr != nil || len(data) > limit || json.Unmarshal(data, &response) != nil {
 		p.fail(failed)
 		return
 	}
 	if response.Error != "" {
+		if response.Code == "work_unavailable" {
+			p.respond(panelReply{Error: "该作品没有展示或已撤回。", Code: response.Code})
+			return
+		}
 		p.fail(clipUTF16(response.Error, 200))
 		return
 	}

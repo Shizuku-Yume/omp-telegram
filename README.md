@@ -660,7 +660,11 @@ Send photos, videos or documents with Telegram's attachment button. Add a captio
 
 **Download limit: 20 MB per file (20,000,000 bytes).** This is a [Telegram cloud Bot API limit](https://core.telegram.org/bots/faq#how-do-i-download-files), not an OMP limit. Telegram may let you send a larger file, but the bot cannot download it. Sending a video as a document does not bypass the limit. Compress or split oversized files before sending.
 
-For regular Telegram videos (not round video notes), OMP receives the saved file path, not inline frames. The bridge does not transcode videos or extract frames. Video analysis depends on the tools available to OMP.
+By default, regular Telegram videos reach OMP as saved paths, without frames. Round videos and audio tracks require the optional personal companion.
+
+For local analysis in `personal_chat`, install the companion's executable `inbound.py` beside the configured `activity_command` named `activity.py`. Use a real directory without symlinks and prevent group or other users from writing either executable or the directory. Install `/usr/bin/python3` with Pillow, FFmpeg (including ffprobe and Opus), and Tesseract with `chi_sim` and `eng`. Set `speech_command` for offline speech recognition. This also enables standalone voice notes up to one hour and 20 MB instead of 120 seconds and 8 MB. The bridge discards voice notes after processing.
+
+The model receives the album together, with sampled frames, approximate timestamps, speech and screenshot text when available. Recognition may be incomplete or wrong. Recordings over an hour are not analyzed. Reply to your own or the bot's unprotected file or photo in the same private topic to include it again. Replies can also recover other members of your album while the original inputs and references remain available. Missing files do not prevent a text reply.
 
 Start the caption with a Skill alias, e.g. `/skill_ui_bin_builder build a gallery`, to run it with the attachment. Only `/skill_` aliases invoke skills from captions. Other commands such as `/stop` remain caption text.
 

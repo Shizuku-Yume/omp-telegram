@@ -73,7 +73,8 @@ type Message struct {
 	Video               *Video             `json:"video,omitempty"`
 	Voice               *Voice             `json:"voice,omitempty"`
 	Sticker             *struct{}          `json:"sticker,omitempty"`
-	VideoNote           *struct{}          `json:"video_note,omitempty"`
+	VideoNote           *Video             `json:"video_note,omitempty"`
+	Audio               *Document          `json:"audio,omitempty"`
 	WebAppData          *WebAppData        `json:"web_app_data,omitempty"`
 	MediaGroupID        string             `json:"media_group_id"`
 	ReplyToMessage      *Message           `json:"reply_to_message"`
@@ -86,7 +87,7 @@ type Message struct {
 
 // HasAttachment reports whether this message carries downloadable task input.
 func (m *Message) HasAttachment() bool {
-	return len(m.Photo) != 0 || m.Document != nil || m.Video != nil || m.Voice != nil
+	return len(m.Photo) != 0 || m.Document != nil || m.Video != nil || m.Voice != nil || m.Audio != nil || m.VideoNote != nil
 }
 
 type ForumTopicCreated struct {

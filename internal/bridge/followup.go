@@ -464,7 +464,7 @@ func (w *worker) routeFollowupInput(in *incoming) bool {
 			w.queueMedia(*in)
 		}
 	} else {
-		w.queue = append(w.queue, queued{id: in.id, user: message.From.ID, replyTo: message.MessageID, text: text, displayText: text})
+		w.queue = append(w.queue, queued{id: in.id, user: message.From.ID, replyTo: message.MessageID, text: text, displayText: text, received: in.received})
 	}
 	return true
 }

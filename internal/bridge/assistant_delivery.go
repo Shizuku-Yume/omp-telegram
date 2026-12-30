@@ -124,10 +124,12 @@ func (w *worker) acceptAssistantMessage(m message, enforceInputBudget, terminalO
 	// OMP may retry rejected schema attempts or tool calls cut by the output limit.
 	// Their text is not a completed result.
 	if w.lastAssistant.SchemaFailed || m.cutToolCall() {
+		w.qualityAssistant(m, false)
 		w.stream.Reset()
 		return true
 	}
 	text := assistantText(m)
+	w.qualityAssistant(m, text != "")
 	if text != "" {
 		w.askCancelReceipt = false
 	}

@@ -659,7 +659,11 @@ git_timeout = "450ms"
 
 **单个文件下载上限为 20 MB (20,000,000 字节).** 这是 [Telegram 官方云端 Bot API 的限制](https://core.telegram.org/bots/faq#how-do-i-download-files), 不是 OMP 的限制. 即使 Telegram 客户端能发送更大的文件, Bot 也无法下载. 将视频改为文件发送同样受限. 超限时请压缩或分割后再发送.
 
-普通 Telegram 视频 (不含圆形视频消息) 以本地文件路径交给 OMP, 不内联视频帧. Bridge 不转码或抽帧. 能否分析视频取决于 OMP 可用的工具.
+默认只把普通 Telegram 视频的本地路径交给 OMP, 不抽帧. 圆形视频和音频消息需启用可选的私聊伴侣功能.
+
+要在 `personal_chat` 下启用本地分析, 将伴侣的可执行文件 `inbound.py` 安装到 `activity_command` 指向的 `activity.py` 同一目录. 使用不含符号链接的真实目录, 目录及两个程序都不能允许组或其他用户写入. 安装带 Pillow 的 `/usr/bin/python3`、FFmpeg (含 ffprobe 和 Opus) 及带 `chi_sim` 和 `eng` 的 Tesseract. 设置 `speech_command` 后可离线转写, 单条语音限制从 120 秒和 8 MB 放宽到 1 小时和 20 MB, 处理完即删除语音原件.
+
+整组相册会一起发给模型, 尽量附上抽样画面、近似时间、语音转写和截图文字. 识别可能有误或不完整, 超过 1 小时的录音或视频不分析. 在同一私聊话题回复自己或机器人的非受保护文件或照片, 可以再次附上原件. 如果自己的相册原消息和引用记录还在, 也会带上能取回的其他成员. 即使原件失效, 回复文字仍会发给模型.
 
 在 caption 开头输入 Skill 别名, 例如 `/skill_ui_bin_builder 帮我生成图库`, 即可带附件调用该 Skill. 只有 `/skill_` 别名能从 caption 调用 Skill. `/stop` 等其他命令仍按普通说明文字处理.
 

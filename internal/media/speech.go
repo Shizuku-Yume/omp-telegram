@@ -31,12 +31,21 @@ func ValidateVoice(m telegram.Message, command string) error {
 	if !filepath.IsAbs(command) {
 		return ErrVoiceUnavailable
 	}
-	v := m.Voice
-	if v == nil || v.FileID == "" || v.Duration < 0 || v.Duration > 120 || v.FileSize < 0 || v.FileSize > maxVoiceBytes ||
-		m.MediaGroupID != "" || m.Text != "" || m.WebAppData != nil || m.Document != nil || m.Video != nil || len(m.Photo) != 0 {
+	if !validVoice(m, 120, maxVoiceBytes) {
 		return ErrInvalidVoice
 	}
 	return nil
+}
+
+func validVoice(m telegram.Message, duration int, size int64) bool {
+	v := m.Voice
+	return v != nil && v.FileID != "" && v.Duration >= 0 && v.Duration <= duration && v.FileSize >= 0 && v.FileSize <= size &&
+		m.MediaGroupID == "" && m.Text == "" && m.WebAppData == nil && m.Document == nil && m.Video == nil && m.VideoNote == nil && m.Audio == nil && len(m.Photo) == 0
+}
+
+// CompanionVoice permits longer notes only with the segmented local decoder.
+func CompanionVoice(m telegram.Message, command string) bool {
+	return filepath.IsAbs(command) && validVoice(m, 3600, MaxDownloadBytes)
 }
 
 // PrepareVoice uses the private incoming spool but retains only a text prompt.
@@ -46,7 +55,7 @@ func PrepareVoice(ctx context.Context, client downloader, dataDir string, m tele
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	return prepareMessages(ctx, client, dataDir, []telegram.Message{m}, false, command)
+	return prepareMessages(ctx, client, dataDir, []telegram.Message{m}, false, command, nil)
 }
 
 func transcribeVoice(ctx context.Context, client downloader, directory string, m telegram.Message, command string) (Input, error) {

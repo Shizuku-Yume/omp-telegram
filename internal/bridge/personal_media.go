@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,9 +22,13 @@ type personalItem struct {
 }
 
 func (w *worker) personalMediaSchema(actions []string) map[string]any {
+	description := "仅在当前私聊话题操作. find 查近期原消息, kind 筛类型, value 可填原文片段; reply 用 find 的 ref 引用原消息, value 为正文. react 用 value 给当前消息或 ref 加一个普通表情. voice 用 value 说 1-4000 字, 长稿自动分段. stickers 列名称, sticker 用 value 发一张. album 用 items 一次发 2-10 个工作区图片或视频, value 为整组说明. video_note 用 path 发 60 秒内正方形 H.264 MP4, 可先用 personal_media 制作. 不发日记或私密附件. 已发送不复述, 未确认不重发."
+	if slices.Contains(actions, "studio") {
+		description += " studio 用 value=slug:版本号 发送指定版本作品的入口."
+	}
 	return map[string]any{
 		"name": socialTool, "label": "Telegram 私聊", "loadMode": "essential",
-		"description": "仅在当前私聊话题操作. find 查近期原消息, kind 筛类型, value 可填原文片段; reply 用 find 的 ref 引用原消息, value 为正文. react 用 value 给当前消息或 ref 加一个普通表情. voice 用 value 说 1-4000 字, 长稿自动分段. stickers 列名称, sticker 用 value 发一张. album 用 items 一次发 2-10 个工作区图片或视频, value 为整组说明. video_note 用 path 发 60 秒内正方形 H.264 MP4, 可先用 personal_media 制作. 不发日记或私密附件. 已发送不复述, 未确认不重发.",
+		"description": description,
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": append(actions, "album", "video_note")},
 			"value":  map[string]any{"type": "string"},
@@ -153,12 +158,14 @@ func (b *Bridge) sendPersonalMedia(ctx context.Context, key target, workspace st
 			return errors.New("incompatible video note")
 		}
 		message, err := b.tg.SendVideoNote(ctx, key.chat, key.thread, files[0].Path)
+		b.qualityDirect(key, err)
 		if err == nil {
 			b.recordDirectReference(key, message, "assistant_file")
 		}
 		return err
 	}
 	messages, err := b.tg.SendAlbum(ctx, key.chat, key.thread, files, r.Value)
+	b.qualityDirect(key, err)
 	if err != nil {
 		return err
 	}

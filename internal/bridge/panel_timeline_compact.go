@@ -15,7 +15,7 @@ type timelineCompact struct {
 }
 
 func (w *worker) beginTimelineCompact() {
-	if w.usesPanelDisplay() {
+	if w.usesPanelDisplay() || w.qualityEnabled() {
 		w.timeline.compact = timelineCompact{started: time.Now(), binding: w.binding, manual: true}
 	}
 }
@@ -37,7 +37,7 @@ func (w *worker) endTimelineCompact(err error, cancelled bool) {
 }
 
 func (w *worker) timelineCompactEvent(kind string, raw []byte) {
-	if kind != "auto_compaction_start" && kind != "auto_compaction_end" || !w.usesPanelDisplay() {
+	if kind != "auto_compaction_start" && kind != "auto_compaction_end" || !w.usesPanelDisplay() && !w.qualityEnabled() {
 		return
 	}
 	c := &w.timeline.compact
@@ -78,6 +78,16 @@ func (w *worker) recordTimelineCompact(status string, before int64) {
 		return
 	}
 	now := time.Now()
+	if w.qualityEnabled() {
+		kind := "autoCompact"
+		if c.manual {
+			kind = "manualCompact"
+		}
+		w.b.quality.observe(qualitySample{kind: kind, duration: now.Sub(c.started), failed: status != "completed"})
+	}
+	if !w.usesPanelDisplay() {
+		return
+	}
 	event := timelineEvent{Kind: "compact", At: now.UnixMilli(), Status: status, Before: before, Duration: max(0, now.Sub(c.started).Milliseconds()), Name: "自动压缩"}
 	if c.manual {
 		event.Name = "手动压缩"

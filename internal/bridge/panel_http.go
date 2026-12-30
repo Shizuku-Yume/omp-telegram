@@ -165,7 +165,7 @@ func (s *panelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch p.Action {
 	case "activity", "reminders":
 		s.b.panelActivity(p)
-	case "calendar_summary", "calendar_list", "recent_activity", "calendar_save", "calendar_later", "calendar_done", "calendar_cancel", "memory_list", "memory_detail", "memory_correct":
+	case "studio_list", "studio_detail", "studio_chunk", "studio_submit", "calendar_summary", "calendar_list", "recent_activity", "calendar_save", "calendar_later", "calendar_done", "calendar_cancel", "memory_list", "memory_detail", "memory_correct":
 		s.b.panelCompanion(p)
 	case "display":
 		s.mu.Lock()
@@ -208,6 +208,10 @@ func (p *panelCall) valid() bool {
 		return p.Value == "" || p.Value == "detail"
 	case "widget":
 		return p.Value == "" || p.Value == "test" || p.Value == "off"
+	case "studio_detail", "studio_chunk", "studio_submit":
+		return p.Thread == 0 && p.Value != "" && len(p.Value) <= 12<<10
+	case "studio_list":
+		return p.Thread == 0
 	case "timeline", "artifacts", "ask", "calendar_list", "memory_list":
 		return true
 	case "reminders":
@@ -221,6 +225,8 @@ func (p *panelCall) valid() bool {
 
 func (p *panelCall) mutation() bool {
 	switch p.Action {
+	case "studio_submit":
+		return true
 	case "widget":
 		return p.Value != ""
 	case "new", "resume", "stop", "model", "thinking", "followup", "display", "model_favorite", "model_once", "model_cancel", "sessionRename", "sessionFavorite", "queueEdit", "queueCancel", "queueMove", "compact", "handoff", "inherit", "askSubmit", "askCancel", "artifactResend", "calendar_save", "calendar_later", "calendar_done", "calendar_cancel", "memory_correct", "recoverOld":

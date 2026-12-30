@@ -23,7 +23,7 @@ func TestRichDisclosureAndNativeBlocks(t *testing.T) {
 	for _, want := range []string{
 		`<details><summary>**step** &lt;running&gt;</summary>`,
 		`a &amp; b<br>&lt;/details&gt;&lt;tg-button&gt;stop&lt;/tg-button&gt;`,
-		`<p><b>status</b></p></details><h2>Changes</h2>`,
+		`<h2>Changes</h2>`, `<p><b>status</b></p></details>`,
 		`<blockquote><p>quote</p></blockquote>`,
 		`<input type="checkbox" checked><b>done</b><ul><li>nested</li></ul>`,
 		`<input type="checkbox">pending`, `<th align="left">File</th>`,
@@ -76,7 +76,7 @@ func TestRichDraftThinkingDisclosureAndDowngrade(t *testing.T) {
 				t.Errorf("thinking: %s %+v", method, req)
 			}
 		case 2:
-			if method != "sendRichMessageDraft" || req.Text != nil || !strings.Contains(req.Rich["html"], "<summary>&lt;wait&gt;</summary><p>trace</p></details><p>answer</p>") {
+			if method != "sendRichMessageDraft" || req.Text != nil || req.Rich["html"] != "<p>answer</p><details><summary>&lt;wait&gt;</summary><p>trace</p></details>" {
 				t.Errorf("disclosure: %s %+v", method, req)
 			}
 			fmt.Fprint(w, `{"ok":false,"error_code":404,"description":"Not Found"}`)
@@ -120,8 +120,8 @@ func TestRichSendPreservesSplitBodyAndReplyFallback(t *testing.T) {
 			}
 			fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: can't parse rich message"}`)
 		case 3:
-			if method != "sendMessage" || req.Reply != nil || req.Rich != nil || req.Text == nil || *req.Text != "H\n"+body {
-				t.Errorf("body or header changed on downgrade: %s %+v", method, req)
+			if method != "sendMessage" || req.Reply != nil || req.Rich != nil || req.Text == nil || *req.Text != body {
+				t.Errorf("downgrade lost body or exposed folded metadata: %s %+v", method, req)
 			}
 			fmt.Fprint(w, `{"ok":true,"result":{"message_id":42}}`)
 		default:
@@ -170,7 +170,7 @@ func TestRichChatAndHeaderEdit(t *testing.T) {
 			fmt.Fprint(w, `{"ok":true,"result":{"message_id":12}}`)
 			return
 		}
-		if method != "editMessageText" || req.Text != nil || req.Keyboard == nil || !strings.Contains(req.Rich["html"], "</details><p>hi <b>there</b></p>") {
+		if method != "editMessageText" || req.Text != nil || req.Keyboard == nil || !strings.HasPrefix(req.Rich["html"], "<p>hi <b>there</b></p><details>") {
 			t.Errorf("rich edit: %s %+v", method, req)
 		}
 		fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`)

@@ -29,6 +29,9 @@ func (w *worker) renderStatusBar(kind string, values compactStatusFields) string
 	case "progress":
 		values.status = w.tr(i18n.Msg.Processing)
 	case "intermediate":
+		if w.personal() && !w.research.root {
+			return ""
+		}
 		values.status = w.tr(i18n.Msg.Assistant)
 	case "final":
 		values.status = assistantCompletedIcon

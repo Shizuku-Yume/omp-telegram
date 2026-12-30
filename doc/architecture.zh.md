@@ -530,7 +530,7 @@ Progress 关闭或被抑制时, 采样仍可服务中间状态栏. 已完成中�
 
 首次发送和后续编辑都分别渲染状态栏与正文的 Markdown, 仅在有状态栏时用一个换行符连接, 避免正文开头的表格分隔行把状态栏误当成表头. 正文分片时在状态栏预算之外预留这个换行符.
 
-[`assistant_delivery.go`](../internal/bridge/assistant_delivery.go) 在 root 仍为 submitted 时, 通过 `AppendAssistantReplies` 立即排入每条完成的 assistant `message_end`, 包括模型 stop 正文. Outbox 将首片状态栏与不可变正文分开保存, 保留 bot 消息顺序. 只有该 inbox 首条持久文本回复引用原始请求; 后续消息及分片不设置回复目标. 投递不等待最终 metadata. 只有缺少 `message_end` 的 terminal-only 文字可继续 staged 并等待最终采样. 内存仅保留当前未提交文字, 最多一条 staged 正文及位置/资源计数, 不保存另一份已完成正文历史. `message_end` 不结束 root, 不派发下一个 prompt. 不使用问题检测器或自动审批.
+[`assistant_delivery.go`](../internal/bridge/assistant_delivery.go) 在 root 仍为 submitted 时立即排入每条完成的 assistant `message_end`, 包括模型 stop 正文. Outbox 将首片状态栏与不可变正文分开保存, 保留 bot 消息顺序. 标准模式仅首条持久文本回复引用原始请求. 个人聊天提交 prompt 时将自动引用目标置零, 轮次仍持有输入 ID. `telegram_social reply` 引用本轮消息, 也能用同话题的 `ref` 选择其他消息. 个人聊天的最终状态和后续额度更新仅出现在折叠任务详情内. 投递不等待最终 metadata. 只有缺少 `message_end` 的 terminal-only 文字可继续 staged 并等待最终采样. 内存仅保留当前未提交文字, 最多一条 staged 正文及位置/资源计数, 不保存另一份已完成正文历史. `message_end` 不结束 root, 不派发下一个 prompt. 不使用问题检测器或自动审批.
 
 位置去重区分 staged 文字与不可变的已排入历史. `agent_end` 快照包括 `isTerminal:false` 时只能修正未提交正文; 重复位置可更新终结 metadata, 但不能改写已提交文字或重复累计指标. 只有 metadata 的快照保留未提交文字. 非终结修正在排入输出前仍受任务剩余输入预算限制. UI 请求仅 `ask`, `confirm`, `select`, `input` 和 `editor` 属于交互式 continuation. 被动 UI metadata 不冲刷 staged 文字, 也不中断正在等待的最终状态采样.
 

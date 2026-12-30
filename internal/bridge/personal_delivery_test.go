@@ -28,20 +28,19 @@ func TestPersonalBubblesPreserveStructure(t *testing.T) {
 	}
 }
 
-func TestPersonalBubblesQuoteOnlyFirstOutboxRow(t *testing.T) {
+func TestPersonalBubblesWithoutAutomaticQuotes(t *testing.T) {
 	w, _, _ := setupWorkspaceWorker(t)
 	w.key = target{chat: 7}
 	w.b.cfg.AllowedUsers = []int64{7}
 	w.b.cfg.AllowedChats = []int64{7}
 	w.active, w.owner = 10, 7
 	requireStoreOK(t, w.b.db.Accept(w.active, []byte(`{}`)))
-	requireStoreOK(t, w.b.db.Submit(w.active, 42))
 	text := "早安.\n\nHow was your day?\n\nMine was quiet.\n\nSee you\n\nsoon."
 	if got, truncated := w.boundedAssistantRepliesWithHeader(text, ""); truncated || !slices.Equal(got, []string{text}) {
 		t.Fatalf("default mode changed: %q", got)
 	}
 	w.b.cfg.PersonalChat = true
-	if !w.queueAssistantTextWithHeader(text, false, "Status") {
+	if !w.submit(queued{id: w.active, user: 7, replyTo: 42, kind: queuedPrompt}) || !w.queueAssistantText(text, false) {
 		t.Fatal("could not queue assistant reply")
 	}
 	want := []string{"早安.", "How was your day?", "Mine was quiet.", "See you\n\nsoon."}
@@ -51,7 +50,7 @@ func TestPersonalBubblesQuoteOnlyFirstOutboxRow(t *testing.T) {
 		if o.Text != part || !o.AssistantBody || o.HeaderEditable != (i == 0) {
 			t.Fatalf("part %d: %+v", i, o)
 		}
-		if i == 0 && (o.ReplyTo != 42 || o.Header != "Status") || i > 0 && (o.ReplyTo != 0 || o.Header != "") {
+		if o.ReplyTo != 0 || o.Header != "" {
 			t.Fatalf("quote/header on part %d: %+v", i, o)
 		}
 		requireStoreOK(t, w.b.db.MarkOutputDelivered(o.ID, int64(i+1), o.Header, o.FinalActions))

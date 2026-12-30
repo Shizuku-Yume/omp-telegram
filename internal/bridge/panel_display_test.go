@@ -102,8 +102,8 @@ func TestPanelDisplayLiveAndFinalPrivacy(t *testing.T) {
 	if _, err := b.savePanelDisplay(`{"progress":true,"thinking":false,"todo":false,"details":false,"status":true}`); err != nil {
 		t.Fatal(err)
 	}
-	if got := w.traceHeader("compact", true); got != "compact" {
-		t.Fatalf("details switch also changed compact bar: %q", got)
+	if got := w.traceHeader("compact", true); got != "" {
+		t.Fatalf("disabled details left a status line in the answer: %q", got)
 	}
 	live := w.traceHeader("compact", false)
 	if !strings.Contains(live, "check-files") {

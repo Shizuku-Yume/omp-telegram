@@ -64,8 +64,8 @@ func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
 			return b.local("Search up to 80 characters.", "查找关键词最多 80 个字.")
 		}
 	case "reply":
-		if r.Ref == "" || r.Value == "" || utf16Length(r.Value) > telegram.MaxMessageUTF16 {
-			return b.local("Use a reference from find and one message of text.", "请提供 find 返回的 ref 和一条消息长度内的正文.")
+		if messageID <= 0 && r.Ref == "" || r.Value == "" || utf16Length(r.Value) > telegram.MaxMessageUTF16 {
+			return b.local("Reply to the current message or a reference from find with one message of text.", "请用一条消息长度内的正文回复当前消息或 find 返回的 ref.")
 		}
 	case "voice":
 		if b.cfg.SpeechCommand == "" {

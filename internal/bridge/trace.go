@@ -314,16 +314,13 @@ func (w *worker) traceHeaderAt(normalHeader string, final bool, now time.Time) s
 	if !display.Status {
 		normalHeader = ""
 	}
-	if final && !display.Details {
-		return normalHeader
-	}
-	if final && !w.traceActive() && !(display.Thinking && w.progress.Trace.publicSummary != "" && !w.progress.StartedAt.IsZero() && now.Sub(w.progress.StartedAt) >= 5*time.Second) {
-		if w.usesPanelDisplay() {
-			return normalHeader
-		}
+	if final && (!display.Details || !w.traceActive()) {
 		return ""
 	}
 	phase, details := w.traceText(now, final)
+	if final && details == "" {
+		return ""
+	}
 	return telegram.RichHeader(phase, details, normalHeader)
 }
 

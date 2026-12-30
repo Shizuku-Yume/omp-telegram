@@ -85,8 +85,11 @@ func (w *worker) flushDraft(now time.Time) {
 	text := telegram.TailForTelegram(w.stream.String(), maxPreviewUnits)
 	header := ""
 	showSummary := w.displaySettings().Thinking && w.progress.Trace.publicSummary != ""
-	if active || showSummary || w.compacting || w.progress.Retrying || w.awaitingContinuation || elapsed >= 10*time.Second && text == "" {
-		header = w.traceHeaderAt(w.progressNativeStatus(), false, now)
+	if active || showSummary || w.compacting || w.progress.Retrying || w.awaitingContinuation {
+		if active {
+			header = w.progressNativeStatus()
+		}
+		header = w.traceHeaderAt(header, false, now)
 	}
 	// Refresh an unchanged snapshot before Telegram expires it at 30 seconds.
 	snapshot := header + "\x00" + text
@@ -126,7 +129,7 @@ func (w *worker) personalFallbackProgress(now time.Time) string {
 	if details != "" {
 		out.WriteString(literalBlock(clipUTF16(details, 1000)))
 	}
-	if w.displaySettings().Status {
+	if w.displaySettings().Status && w.traceActive() {
 		if status := w.progressNativeStatus(); status != "" && utf16Length(status)+utf16Length(out.String()) < maxProgressUnits {
 			out.WriteByte('\n')
 			out.WriteString(status)

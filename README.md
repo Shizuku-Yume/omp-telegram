@@ -201,7 +201,7 @@ The panel opens at the client's initial height and refreshes the visible dashboa
 - Tasks: edit or reorder eligible pending text, cancel individual items and inspect the timeline. Display settings control public summaries and checklist visibility. Open Results from a timeline entry to see that task's confirmed files, images, videos and public HTTPS links. Resends use the original Telegram message in the same topic while delivery records are available. No workspace scan is performed.
 - Complex questions can open a form from the original message. In-chat controls remain available. A signed launch expires after 30 minutes; reopen the panel from the menu if needed.
 - Personal mode collects up to 14 days of aggregate timings, tool failures, compression and delivery outcomes. It does not copy message content into statistics. The companion can inspect the past week without polling a paid model.
-- In personal chats, the agent can find an earlier message, quote it in a reply or react to it in the same topic. Only indexed messages are available. Telegram normally does not deliver reaction updates to private bots. An absent reaction is not a read receipt.
+- Personal chat replies do not automatically quote you. The agent can choose to quote or react to the current message or an indexed earlier message in the same topic. Telegram normally does not deliver reaction updates to private bots. An absent reaction is not a read receipt.
 - The agent can send a photo/video album (2–10 items) or a square MP4 video note up to 60 seconds. Use workspace files. Private originals stay in place. Use `personal_media export` to share an excerpt or a selected media copy.
 - Calendar, recent activity and memory correction need an extended `activity_command` adapter. [Telegram restricts production widgets](https://github.com/tdlib/telegram-bot-api/issues/947). If available, confirm the test card on your device in Display to enable them. This affects all clients; ordinary reminders remain the default.
 
@@ -520,7 +520,7 @@ Set `show_thinking = true` under `[telegram]` to show **Thinking...** and any pr
 
 The preview drops older lines to fit `thinking_max_length`. If the newest line alone exceeds the limit, only its end is shown. The preview clears when output or a tool call begins.
 
-**Personal chat.** Telegram drafts preview the reply. Rich Messages can fold task details above the answer: elapsed time, tool actions and outcomes, subagent updates when available, TODOs, retries, compaction, enabled public summaries and available status or usage fields. Ordinary chat gets no empty details section. Details can remain in the final message; raw reasoning and verbose tool payloads stay out of it.
+**Personal chat.** Telegram drafts preview the reply. Ordinary chat shows only the message. Rich Messages can fold task details below the answer: elapsed time, tool actions and outcomes, subagent updates, TODOs, retries, compaction, enabled public summaries and available status or usage fields. Disabling final details or falling back to plain text also hides the final status bar. Raw reasoning and verbose tool payloads stay out of the message.
 
 Drafts expire and do not survive a restart. If Telegram rejects rich formatting, the bridge can use ordinary drafts or messages. If drafts are unsupported, it falls back to the editable preview below. Completed answers go through the durable delivery queue even with progress disabled. An uncertain send is not repeated in another format.
 
@@ -528,7 +528,7 @@ Drafts expire and do not survive a restart. If Telegram rejects rich formatting,
 
 Steer input updates the current preview without restarting OMP. A frozen preview is removed only after all corresponding reply parts are delivered. Failed or uncertain delivery preserves that preview, even if another Steer arrives. Progress cleanup never deletes formal replies.
 
-Completed assistant messages are sent immediately, even with progress off. With `status` selected, intermediate headers show **💬** and confirmed task success marks the latest formal reply **✅**. Cancellation, failure, uncertainty and ongoing research rounds do not gain a success marker. Only the first formal message quotes the original request; completion updates do not resend the answer.
+Completed assistant messages are sent immediately, even with progress off. In standard mode, only the first formal reply quotes the original request. With `status` selected, intermediate headers show **💬** and confirmed task success marks the latest formal reply **✅**. Cancellation, failure, uncertainty and ongoing research rounds do not gain a success marker. Completion updates do not resend the answer.
 
 ### Follow-up input
 

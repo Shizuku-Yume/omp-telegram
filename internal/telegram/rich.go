@@ -81,11 +81,19 @@ func richRejected(err error) bool {
 	return false
 }
 
+// A plain message cannot keep a folded status out of the body.
+func (h richHeader) plainHeader() string {
+	if h.Details != "" {
+		return ""
+	}
+	return h.Normal
+}
+
 // SendRich accepts one ordinary-sized outbox part. Keep the same reply,
 // keyboard and split boundaries on downgrade; the trace is optional, not body.
 func (c *Client) SendRich(ctx context.Context, chatID, threadID int64, text string, options SendOptions) (Message, error) {
 	h := decodeRichHeader(options.Header)
-	options.Header = h.Normal
+	options.Header = h.plainHeader()
 	rich := renderRich(h, text)
 	if rich == nil {
 		return c.Send(ctx, chatID, threadID, text, options)
@@ -135,7 +143,7 @@ func (c *Client) EditRich(ctx context.Context, chatID, messageID int64, header, 
 			return err
 		}
 	}
-	return c.EditWithHeader(ctx, chatID, messageID, h.Normal, text, keyboard)
+	return c.EditWithHeader(ctx, chatID, messageID, h.plainHeader(), text, keyboard)
 }
 
 // SendDraft updates an ephemeral preview only. An empty draft requests the

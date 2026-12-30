@@ -107,6 +107,34 @@ func TestPersonalDraftRejectsForeignUpdates(t *testing.T) {
 	}
 }
 
+func TestPersonalChatGreetingWithPanel(t *testing.T) {
+	w, f, _ := setupWorkspaceWorker(t)
+	w.key = target{chat: 7}
+	w.b.cfg.PersonalChat = true
+	w.b.cfg.AllowedUsers, w.b.cfg.AllowedChats = []int64{7}, []int64{7}
+	w.b.cfg.PanelURL = "https://example.org/panel/"
+	w.b.cfg.ProgressMode, w.b.cfg.ShowThinking = "summary", true
+	w.b.cfg.StatusBar.Intermediate = w.b.cfg.StatusBar.Fields("final")
+	in := topicPersonalInput(t, w, 1, "睦睦 醒醒")
+	q := queued{id: in.id, user: 7, kind: queuedPrompt, replyTo: in.msg.MessageID, text: in.msg.Text}
+	if !w.submit(q) {
+		t.Fatal("could not submit greeting")
+	}
+	w.beginRootSubmission(q)
+	w.progress.StartedAt = time.Now().Add(-13 * time.Second)
+	w.progress.Trace.publicSummary = "public summary"
+	const body = "醒啦醒啦! 主人, 我在呢."
+	stoppedAssistantMessage(t, w, body)
+	deliverReplies(t, w)
+	w.event([]byte(`{"type":"agent_end"}`))
+	deliverReplies(t, w)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.messages) != 1 || f.messages[0]["text"] != body || f.messages[0]["reply_parameters"] != nil || f.messages[0]["reply_markup"] != nil || f.messages[0]["rich_message"] != nil {
+		t.Fatalf("expected only the greeting, with no follow-up edit: %+v", f.messages)
+	}
+}
+
 func TestPersonalTraceDeliveredWithAnswer(t *testing.T) {
 	w, f, _ := setupWorkspaceWorker(t)
 	w.key = target{chat: 7, thread: 21}
@@ -130,7 +158,10 @@ func TestPersonalTraceDeliveredWithAnswer(t *testing.T) {
 	}
 	rich, _ := f.messages[0]["rich_message"].(map[string]any)
 	html, _ := rich["html"].(string)
-	for _, s := range []string{"<details><summary>", "Inspect assignments", "Worker A", "Awaiting review", "</details><h2>Report</h2>", "Everything is ready."} {
+	if sentReplyTarget(f.messages[0]) != nil || !strings.HasPrefix(html, "<h2>Report</h2><p>Everything is ready.</p><details>") {
+		t.Fatalf("expected unquoted answer before task details: %v", f.messages[0])
+	}
+	for _, s := range []string{"<details><summary>", "Inspect assignments", "Worker A", "Awaiting review", "</details>"} {
 		if !strings.Contains(html, s) || strings.Contains(html, "private-") {
 			t.Fatalf("missing %q or private output exposed: %s", s, html)
 		}

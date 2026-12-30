@@ -15,6 +15,9 @@ func renderRich(h richHeader, text string) map[string]string {
 	}
 	var out strings.Builder
 	if h.Details != "" {
+		if text != "" {
+			richBlocks(&out, strings.Split(text, "\n"), 0)
+		}
 		out.WriteString("<details><summary>")
 		out.WriteString(escapeHTML(h.Summary))
 		out.WriteString("</summary><p>")
@@ -22,10 +25,11 @@ func renderRich(h richHeader, text string) map[string]string {
 		out.WriteString("</p>")
 		if h.Normal != "" {
 			richBlocks(&out, strings.Split(h.Normal, "\n"), 1)
-			h.Normal = ""
 		}
 		out.WriteString("</details>")
-	} else if h.Summary != "" {
+		return map[string]string{"html": out.String()}
+	}
+	if h.Summary != "" {
 		out.WriteString("<p>" + escapeHTML(h.Summary) + "</p>")
 	}
 	for _, section := range []string{h.Normal, text} {

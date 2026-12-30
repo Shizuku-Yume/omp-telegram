@@ -57,6 +57,51 @@ func personalTask(t *testing.T) *worker {
 	return w
 }
 
+func TestSocialDeliberateQuote(t *testing.T) {
+	for _, targetMessage := range []string{"current", "earlier"} {
+		t.Run(targetMessage, func(t *testing.T) {
+			w, f, _ := setupWorkspaceWorker(t)
+			w.key = target{chat: 7, thread: 12}
+			w.b.cfg.PersonalChat = true
+			w.b.cfg.AllowedUsers, w.b.cfg.AllowedChats = []int64{7}, []int64{7}
+			w.b.cfg.QueueCapacity = 4
+			previous := topicPersonalInput(t, w, 1, "晚霞")
+			q := queued{id: previous.id, user: 7, replyTo: previous.msg.MessageID, kind: queuedPrompt}
+			if !w.submit(q) {
+				t.Fatal("could not submit previous message")
+			}
+			w.admitReferences(q)
+			requireStoreOK(t, w.b.db.Mark(q.id, "done"))
+			current := topicPersonalInput(t, w, 2, "wait")
+			w.handle(current)
+			w.dispatch()
+			nativeUntil(t, w, func() bool { return w.active == current.id && w.pendingSubmission == nil })
+			args := map[string]string{"action": "reply", "value": "就是这句."}
+			want := float64(current.msg.MessageID)
+			if targetMessage == "earlier" {
+				refs, err := w.b.db.FindReferences(w.ctx, w.b.bot.ID, 7, 12, "text", "晚霞")
+				requireStoreOK(t, err)
+				if len(refs) != 1 {
+					t.Fatalf("previous message not uniquely searchable: %+v", refs)
+				}
+				args["ref"] = refs[0].Ref
+				want = float64(previous.msg.MessageID)
+			}
+			fenceBatch(t, w, "quote", socialTool)
+			fenceEvent(t, w, map[string]any{"type": "host_tool_call", "id": "request-1", "toolCallId": "quote", "toolName": socialTool, "arguments": args})
+			w.preparedSend(fencePrepare(t, w))
+			w.event([]byte(`{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[]}]}`))
+			nativeUntil(t, w, func() bool { return queueState(t, w, current.id) == "done" })
+			deliverReplies(t, w)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if len(f.messages) != 1 || f.messages[0]["text"] != args["value"] || sentReplyTarget(f.messages[0]) != want || f.messages[0]["message_thread_id"] != float64(12) {
+				t.Fatalf("expected only the selected quote of %v: %+v", want, f.messages)
+			}
+		})
+	}
+}
+
 func TestSocialReactionTargets(t *testing.T) {
 	w := personalTask(t)
 	w.key.thread = 11

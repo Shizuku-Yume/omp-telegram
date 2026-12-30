@@ -1983,7 +1983,13 @@ func (w *worker) submit(q queued) bool {
 	if q.id == 0 {
 		return true
 	}
-	if err := w.b.db.Submit(q.id, q.replyTo); err != nil {
+	// Keep the input ID on the turn for deliberate replies and reactions.
+	// The outbox target is only for automatic Telegram quotes.
+	replyTo := q.replyTo
+	if w.personal() && q.kind == queuedPrompt {
+		replyTo = 0
+	}
+	if err := w.b.db.Submit(q.id, replyTo); err != nil {
 		w.b.storeLog.Error("task submission persistence failed", "event", "inbox_state_write_failed")
 		w.b.fail(err)
 		w.cancel()
@@ -4966,6 +4972,10 @@ func (w *worker) finishResult(localOnly bool) {
 		if w.research.root {
 			w.restoreResearchSub2apiUsage()
 		}
+		// A late quota sample must not add a header to a plain chat bubble.
+		if w.personal() && !w.research.root && header == "" {
+			target = 0
+		}
 		w.providerUsage.target = target
 		w.providerUsage.targetProvider = w.replyStatus.provider
 		if w.sub2api.inbox == taskID && (!w.research.root || w.sub2api.target == target) {
@@ -6375,6 +6385,9 @@ func (w *worker) flushPreview() {
 	replyTo := w.activeReplyTo
 	if w.previewReplyTo != 0 {
 		replyTo = w.previewReplyTo
+	}
+	if w.personal() {
+		replyTo = 0
 	}
 	taskID := w.active
 	stopToken := ""

@@ -21,7 +21,7 @@ type personalItem struct {
 }
 
 func (w *worker) personalMediaSchema(actions []string) map[string]any {
-	description := "仅在当前私聊话题操作. find 查近期原消息, kind 筛类型, value 可填原文片段; reply 用 find 的 ref 引用原消息, value 为正文. react 用 value 给当前消息或 ref 加一个普通表情. voice 用 value 说 1-4000 字, 长稿自动分段. stickers 列名称, sticker 用 value 发一张. album 用 items 一次发 2-10 个工作区图片或视频, value 为整组说明. video_note 用 path 发 60 秒内正方形 H.264 MP4, 可先用 personal_media 制作. 私人原件不直发, 可用 personal_media export 选择摘录或媒体后再发副本. 已发送不复述, 未确认不重发."
+	description := "仅在当前私聊话题操作. 平常直接说话就好, 默认不引用. 想强调某句话或接回前文时, 可以用 reply 发一条引用回复, value 是你要说的话. 不填 ref 引用本轮原消息; 引用旧消息用 find 返回的 ref. find 查近期消息, kind 筛类型, value 可填原文片段. react 用 value 给当前消息或 ref 加一个普通表情. voice 用 value 说 1-4000 字, 长稿自动分段. stickers 列名称, sticker 用 value 发一张. album 用 items 一次发 2-10 个工作区图片或视频, value 为整组说明. video_note 用 path 发 60 秒内正方形 H.264 MP4, 可先用 personal_media 制作. 私人原件不直发, 可用 personal_media export 选择摘录或媒体后再发副本. 已发送不复述, 未确认不重发."
 	return map[string]any{
 		"name": socialTool, "label": "Telegram 私聊", "loadMode": "essential",
 		"description": description,

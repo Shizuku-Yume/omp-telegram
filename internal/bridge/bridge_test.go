@@ -2101,6 +2101,9 @@ func (f *fakeHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 			}
 		}
 		result = map[string]any{"message_id": id}
+		if filepath.Base(r.URL.Path) == "sendRichMessage" {
+			result = map[string]any{"message_id": id, "chat": map[string]any{"id": req["chat_id"], "type": "private"}, "message_thread_id": req["message_thread_id"]}
+		}
 		if response != nil {
 			return &http.Response{StatusCode: response.status, Body: fakeHTTPResponseBody{Reader: strings.NewReader(response.body), onClose: response.onClose}, Header: make(http.Header), Request: r}, nil
 		}

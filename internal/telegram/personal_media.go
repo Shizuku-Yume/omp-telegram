@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,21 +38,11 @@ func (c *Client) SendAlbum(ctx context.Context, chat, thread int64, parts []Albu
 	if len(parts) < 2 || len(parts) > 10 {
 		return nil, errors.New("telegram: invalid album size")
 	}
-	files := make([]*os.File, len(parts))
 	media := make([]map[string]string, len(parts))
 	for i, part := range parts {
-		limit := int64(50_000_000)
-		if part.Kind == "photo" {
-			limit = 10_000_000
-		} else if part.Kind != "video" {
+		if part.Kind != "photo" && part.Kind != "video" {
 			return nil, errors.New("telegram: invalid album type")
 		}
-		file, err := openUpload(part.Path, part.Kind, limit)
-		if err != nil {
-			return nil, err
-		}
-		defer file.Close()
-		files[i] = file
 		media[i] = map[string]string{"type": part.Kind, "media": "attach://part" + strconv.Itoa(i)}
 	}
 	if caption != "" {
@@ -60,29 +52,67 @@ func (c *Client) SendAlbum(ctx context.Context, chat, thread int64, parts []Albu
 	if err != nil {
 		return nil, err
 	}
+	fields := map[string]any{"chat_id": chat, "media": string(encoded)}
+	if thread != 0 {
+		fields["message_thread_id"] = thread
+	}
+	var messages []Message
+	if err := c.uploadParts(ctx, "sendMediaGroup", fields, "part", parts, &messages); err != nil {
+		return nil, err
+	}
+	if len(messages) != len(parts) {
+		return nil, deliveryFailure(errors.New("telegram: incomplete album"), true)
+	}
+	seen := make(map[int64]bool, len(messages))
+	for _, m := range messages {
+		if m.Chat.ID != chat || m.MessageThreadID != thread || m.MessageID <= 0 || seen[m.MessageID] {
+			return nil, deliveryFailure(errors.New("telegram: unverified album receipt"), true)
+		}
+		seen[m.MessageID] = true
+	}
+	return messages, nil
+}
+
+// uploadParts sends a single multipart request. Nested fields are already JSON strings.
+func (c *Client) uploadParts(ctx context.Context, method string, fields map[string]any, prefix string, parts []AlbumPart, result any) error {
+	files := make([]*os.File, len(parts))
+	for i, part := range parts {
+		if strings.ContainsAny(part.Name, "\r\n\x00") {
+			return deliveryFailure(errors.New("telegram: invalid attachment name"), false)
+		}
+		limit := int64(50_000_000)
+		if part.Kind == "photo" {
+			limit = 10_000_000
+		}
+		file, err := openUpload(part.Path, part.Kind, limit)
+		if err != nil {
+			return deliveryFailure(err, false)
+		}
+		defer file.Close()
+		files[i] = file
+	}
 	reader, writer := io.Pipe()
 	defer reader.Close()
 	form := multipart.NewWriter(writer)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/bot"+c.token+"/sendMediaGroup", reader)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/bot"+c.token+"/"+method, reader)
 	if err != nil {
-		return nil, errors.New("telegram: invalid album endpoint")
+		return deliveryFailure(errors.New("telegram: invalid API endpoint"), false)
 	}
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	done := make(chan error, 1)
 	go func() {
-		err := form.WriteField("chat_id", strconv.FormatInt(chat, 10))
-		if err == nil && thread != 0 {
-			err = form.WriteField("message_thread_id", strconv.FormatInt(thread, 10))
-		}
-		if err == nil {
-			err = form.WriteField("media", string(encoded))
+		var err error
+		for key, value := range fields {
+			if err = form.WriteField(key, fmt.Sprint(value)); err != nil {
+				break
+			}
 		}
 		for i, file := range files {
 			if err != nil {
 				break
 			}
 			var dst io.Writer
-			dst, err = form.CreateFormFile("part"+strconv.Itoa(i), parts[i].Name)
+			dst, err = form.CreateFormFile(prefix+strconv.Itoa(i), parts[i].Name)
 			if err == nil {
 				_, err = io.Copy(dst, file)
 			}
@@ -99,21 +129,16 @@ func (c *Client) SendAlbum(ctx context.Context, chat, thread int64, parts []Albu
 	_ = reader.Close()
 	writeErr := <-done
 	if requestErr != nil {
-		return nil, deliveryFailure(errors.New("telegram: album transport failed"), true)
-	}
-	var messages []Message
-	if _, _, err := c.decodeResponse(ctx, resp, &messages, false); err != nil {
-		return nil, err
-	}
-	if writeErr != nil || len(messages) != len(parts) {
-		return nil, deliveryFailure(errors.New("telegram: incomplete album"), true)
-	}
-	seen := make(map[int64]bool, len(messages))
-	for _, m := range messages {
-		if m.Chat.ID != chat || m.MessageThreadID != thread || m.MessageID <= 0 || seen[m.MessageID] {
-			return nil, deliveryFailure(errors.New("telegram: unverified album receipt"), true)
+		if ctx.Err() != nil {
+			return deliveryFailure(ctx.Err(), true)
 		}
-		seen[m.MessageID] = true
+		return withReason(reasonTransportFailed, errors.New("telegram: multipart transport failed"))
 	}
-	return messages, nil
+	if _, _, err := c.decodeResponse(ctx, resp, result, false); err != nil {
+		return err
+	}
+	if writeErr != nil {
+		return withReason(reasonTransportFailed, errors.New("telegram: incomplete upload"))
+	}
+	return nil
 }

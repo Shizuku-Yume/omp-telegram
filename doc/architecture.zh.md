@@ -1143,6 +1143,10 @@ Schema 版本 26 增加 `topic_names.explicit`. 显式改名成功时, 与匹配
 
 ### 输出快照与目标权限
 
+`telegram_social compose` 用一次 `sendRichMessage` 发送 `value` 中的 Markdown, 或 `blocks` 中按顺序排列的 1–64 个块. `plain`、`mark`、`spoiler`、`sup`、`sub`、`emoji` 连成行内段落, `text`、`details`、`quote`、`divider`、`photo` 独立成块. 仅渲染器生成 HTML 和媒体引用. 图片使用个人工作区快照, 在同一次 multipart 请求上传. `effect` 按名称指定免费私聊特效. `emojis` 只读, 发送前批量查询替代符. Telegram 最终判断使用权限. 拒绝或结果不明时不补发, 不降级为明文.
+
+`edit` 需要相同的内容字段, 以及 `find` 在当前聊天和话题得到的机器人本人文字回复 token. 存储层排除控制消息并与发件箱刷新互斥. 成功或结果不明时停止匹配旧正文但保留 token. 不回写 OMP 会话历史, 也不另存聊天副本.
+
 个人聊天中成功排队的附件或已送达的社交动作允许模型用 `[telegram:no-text]` 结束回复, 避免 OMP 对空答自动重试. 网关只在本轮已有此类动作时消费独立结束标记, 草稿不展示标记前缀. 正文和发送错误照常保留, 标记本身不确认附件送达.
 
 `telegram_send` 是 essential host tool, 只在活跃 Telegram 请求期间可用. 参数包含 workspace 路径, 可选 `photo`/`document` 类型及 caption, 不包含 Telegram 目标. Bridge 固定发送到当前对话, 默认使用 `document`, 拒绝未知字段/类型, 对未完成 request ID 去重, 最多保留 16 个待处理 host request. 结果按来源 client 和 generation 加 fence.

@@ -24,13 +24,23 @@ func (w *worker) personalMediaSchema(actions []string) map[string]any {
 	description := "仅在当前私聊话题操作. 平常直接说话就好, 默认不引用. 想强调某句话或接回前文时, 可以用 reply 发一条引用回复, value 是你要说的话. 不填 ref 引用本轮原消息; 引用旧消息用 find 返回的 ref. find 查近期消息, kind 筛类型, value 可填原文片段. react 用 value 给当前消息或 ref 加一个普通表情. voice 用 value 说 1-4000 字, 长稿自动分段. stickers 列名称, sticker 用 value 发一张. album 用 items 一次发 2-10 个工作区图片或视频, value 为整组说明. video_note 用 path 发 60 秒内正方形 H.264 MP4, 可先用 personal_media 制作. 私人原件不直发, 可用 personal_media export 选择摘录或媒体后再发副本. 已发送不复述, 未确认不重发."
 	return map[string]any{
 		"name": socialTool, "label": "Telegram 私聊", "loadMode": "essential",
-		"description": description,
+		"description": description + " compose 发一条独立图文, 可加 effect. edit 用 find 返回的同话题 assistant_text 的 ref 替换自己消息的全部内容, 不另发. 两者都只填 value (Markdown) 或 blocks. emojis 查看自定义表情 ID 和替代符, 不代表已获发送权限. 隐藏文字用 spoiler 块, 不要在草稿复述.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": append(actions, "album", "video_note")},
-			"value":  map[string]any{"type": "string"},
-			"ref":    map[string]any{"type": "string"},
-			"kind":   map[string]any{"type": "string", "enum": []string{"text", "image", "file", "sticker"}},
-			"path":   map[string]any{"type": "string"},
+			"effect": map[string]any{"type": "string", "enum": []string{"heart", "party", "fire", "thumbs_up", "thumbs_down", "poop"}},
+			"blocks": map[string]any{"type": "array", "minItems": 1, "maxItems": 64,
+				"description": "按顺序组合. text 写 Markdown 段落; 连续 plain/spoiler/mark/sub/sup/emoji 排在同一段. quote 引用, details 折叠正文另填 title, photo 填工作区 path (最多 10 张), divider 分隔线.",
+				"items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"kind"}, "properties": map[string]any{
+					"kind":  map[string]any{"type": "string", "enum": []string{"text", "plain", "spoiler", "mark", "sub", "sup", "emoji", "quote", "details", "photo", "divider"}},
+					"text":  map[string]any{"type": "string", "description": "正文或图片说明; emoji 自动匹配替代符"},
+					"title": map[string]any{"type": "string"}, "path": map[string]any{"type": "string"},
+					"id": map[string]any{"type": "string", "description": "emoji 的数字 ID, 用字符串"},
+				}},
+			},
+			"value": map[string]any{"type": "string"},
+			"ref":   map[string]any{"type": "string"},
+			"kind":  map[string]any{"type": "string", "enum": []string{"text", "image", "file", "sticker"}},
+			"path":  map[string]any{"type": "string"},
 			"items": map[string]any{"type": "array", "minItems": 2, "maxItems": 10, "items": map[string]any{
 				"type": "object", "required": []string{"kind", "path"}, "additionalProperties": false,
 				"properties": map[string]any{"path": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"photo", "video"}}},

@@ -23,7 +23,7 @@ import (
 
 // Concurrent execution is required for the attachment ordering probe.
 func realOMPSameAssistantBatch(t *testing.T, binary string) {
-	for _, scenario := range []string{"success", "failure", "stop", "personal-topic", "personal-file-only"} {
+	for _, scenario := range []string{"success", "failure", "stop", "personal-topic", "personal-file-only", "personal-letter"} {
 		t.Run(scenario, func(t *testing.T) {
 			personal := strings.HasPrefix(scenario, "personal-")
 			root, err := filepath.Abs(t.TempDir())
@@ -66,7 +66,8 @@ func realOMPSameAssistantBatch(t *testing.T, binary string) {
 			db, err := store.Open(filepath.Join(root, "data"))
 			requireStoreOK(t, err)
 			oldTransport := http.DefaultTransport
-			http.DefaultTransport = &fakeHTTP{}
+			transport := &fakeHTTP{}
+			http.DefaultTransport = transport
 			w := testWorker(t, &worker{
 				b: testBridge(t, &Bridge{ctx: ctx, cfg: config.Config{
 					OMP: binary, OMPArgs: [][]string{args}, OMPEnvironment: environment,
@@ -135,6 +136,30 @@ func realOMPSameAssistantBatch(t *testing.T, binary string) {
 				return
 			}
 			requireStoreOK(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
+			if scenario == "personal-letter" {
+				until(func() bool { return !w.taskActive() })
+				assertNoDocument()
+				if queueState(t, w, 100) != "done" || len(researchReplies(t, w, 100)) != 0 {
+					t.Fatal("a rich social action generated a follow-up receipt")
+				}
+				transport.mu.Lock()
+				defer transport.mu.Unlock()
+				var sent int
+				for _, msg := range transport.messages {
+					if rich, ok := msg["rich_message"].(map[string]any); ok {
+						sent++
+						if !strings.Contains(fmt.Sprint(rich["html"]), "<tg-spoiler>surprise</tg-spoiler>") || msg["message_thread_id"] != float64(11) || msg["message_effect_id"] != "5159385139981059251" || msg["reply_parameters"] != nil {
+							t.Fatalf("wrong letter: %v", msg)
+						}
+					} else if strings.Contains(fmt.Sprint(msg), "surprise") {
+						t.Fatal("hidden text leaked into a different message")
+					}
+				}
+				if sent != 1 {
+					t.Fatalf("expected one rich reply, got %d", sent)
+				}
+				return
+			}
 			if scenario == "personal-file-only" {
 				until(func() bool { return !w.taskActive() })
 				if state := queueState(t, w, 100); state != "delivering" {
@@ -215,7 +240,7 @@ func (p *realOMPBatchProvider) serve(w http.ResponseWriter, r *http.Request) {
 		bashResult = bashResult || message.Role == "tool" && message.ToolCallID == "call-batch-bash"
 		if message.Role == "tool" && message.ToolCallID == "call-batch-send" {
 			sendResult = true
-			if p.scenario == "personal-file-only" && !strings.Contains(string(message.Content), noTextReply) {
+			if (p.scenario == "personal-file-only" || p.scenario == "personal-letter") && !strings.Contains(string(message.Content), noTextReply) {
 				p.harness.reject(w, "file tool did not offer a textless finish")
 				return
 			}
@@ -246,13 +271,17 @@ func (p *realOMPBatchProvider) serve(w http.ResponseWriter, r *http.Request) {
 			command += "; exit 1"
 		}
 		arguments, _ := json.Marshal(map[string]string{"command": command})
+		tool, payload := "telegram_send", `{"path":"artifact.txt","kind":"document","caption":"batch artifact"}`
+		if p.scenario == "personal-letter" {
+			tool, payload = socialTool, `{"action":"compose","blocks":[{"kind":"plain","text":"A "},{"kind":"spoiler","text":"surprise"}],"effect":"heart"}`
+		}
 		emit(map[string]any{"tool_calls": []any{
 			map[string]any{"index": 0, "id": "call-batch-bash", "type": "function", "function": map[string]any{"name": "bash", "arguments": string(arguments)}},
-			map[string]any{"index": 1, "id": "call-batch-send", "type": "function", "function": map[string]any{"name": "telegram_send", "arguments": `{"path":"artifact.txt","kind":"document","caption":"batch artifact"}`}},
+			map[string]any{"index": 1, "id": "call-batch-send", "type": "function", "function": map[string]any{"name": tool, "arguments": payload}},
 		}}, nil)
 		emit(map[string]any{}, "tool_calls")
 	} else {
-		if p.scenario == "personal-file-only" {
+		if p.scenario == "personal-file-only" || p.scenario == "personal-letter" {
 			emit(map[string]any{"content": noTextReply}, nil)
 		} else {
 			emit(map[string]any{"content": "batch-complete"}, nil)
@@ -295,7 +324,7 @@ func realOMPBatchUntil(t *testing.T, w *worker, provider *realOMPProvider, hostS
 				Type     string `json:"type"`
 				ToolName string `json:"toolName"`
 			}
-			if json.Unmarshal(event, &e) == nil && e.Type == "host_tool_call" && e.ToolName == "telegram_send" {
+			if json.Unmarshal(event, &e) == nil && e.Type == "host_tool_call" && (e.ToolName == "telegram_send" || e.ToolName == socialTool) {
 				*hostSeen = true
 			}
 			w.ingestEvent(event)

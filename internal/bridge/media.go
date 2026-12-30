@@ -52,7 +52,8 @@ type mediaResult struct {
 	count          int
 }
 type sendResult struct {
-	social     bool
+	social     string
+	notice     string
 	id         string
 	task       string
 	generation int64
@@ -1119,13 +1120,13 @@ func (w *worker) hostSend(event rpcEvent) {
 func (w *worker) preparedSend(result sendResult) {
 	defer w.beginConsumerPhase("result", "prepared_send").end()
 	cancel, pending := w.hostRequests[result.id]
-	if !pending || w.client != result.client || result.generation != w.binding.Generation || !result.social && result.task != w.artifactTask() {
+	if !pending || w.client != result.client || result.generation != w.binding.Generation || result.social == "" && result.task != w.artifactTask() {
 		removeMediaSnapshot(result.file.Path, result.logger)
 		return
 	}
 	cancel()
 	delete(w.hostRequests, result.id)
-	if result.social {
+	if result.social != "" {
 		w.finishSocial(result)
 		return
 	}

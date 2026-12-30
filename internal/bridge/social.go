@@ -25,7 +25,7 @@ func (w *worker) telegramTools() []map[string]any {
 	if !w.personal() {
 		return telegramSendTools
 	}
-	actions := []string{"react", "find", "reply"}
+	actions := []string{"react", "find", "reply", "compose", "edit", "emojis"}
 	if w.b.cfg.SpeechCommand != "" {
 		actions = append(actions, "voice")
 	}
@@ -36,22 +36,39 @@ func (w *worker) telegramTools() []map[string]any {
 }
 
 type socialRequest struct {
-	Action string         `json:"action"`
-	Value  string         `json:"value"`
-	Ref    string         `json:"ref"`
-	Kind   string         `json:"kind"`
-	Items  []personalItem `json:"items"`
-	Path   string         `json:"path"`
+	Action string                 `json:"action"`
+	Value  string                 `json:"value"`
+	Ref    string                 `json:"ref"`
+	Kind   string                 `json:"kind"`
+	Items  []personalItem         `json:"items"`
+	Path   string                 `json:"path"`
+	Blocks []telegram.LetterBlock `json:"blocks"`
+	Effect string                 `json:"effect"`
 }
 
 // Validate again at the host boundary. Neither the chat nor the message ID
 // is ever taken from tool arguments.
 func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
-	if r.Ref != "" && r.Action != "react" && r.Action != "reply" || len(r.Ref) > 64 || r.Kind != "" && r.Action != "find" ||
+	if r.Ref != "" && r.Action != "react" && r.Action != "reply" && r.Action != "edit" || len(r.Ref) > 64 || r.Kind != "" && r.Action != "find" ||
+		r.Blocks != nil && r.Action != "compose" && r.Action != "edit" || r.Effect != "" && r.Action != "compose" ||
 		(r.Path != "" || r.Items != nil) && r.Action != "album" && r.Action != "video_note" {
 		return b.local("Unexpected personal reply parameter.", "这个操作不接受这些参数.")
 	}
 	switch r.Action {
+	case "compose", "edit":
+		if r.Action == "edit" && r.Ref == "" {
+			return b.local("Choose one of your own text replies using find.", "请用 find 选择同话题中自己发出的 assistant_text 的 ref.")
+		}
+		if (r.Value == "") == (r.Blocks == nil) || r.Blocks != nil && (len(r.Blocks) == 0 || len(r.Blocks) > 64) {
+			return b.local("Provide text in value or 1-64 blocks, not both.", "只填 value 正文或 1 到 64 个 blocks, 两者选一.")
+		}
+		if r.Effect != "" && letterEffects[r.Effect] == "" {
+			return b.local("Choose a listed effect.", "请选择列表中的特效.")
+		}
+	case "emojis":
+		if r.Value != "" {
+			return b.local("List emoji without a value.", "emojis 不需要 value.")
+		}
 	case "album", "video_note":
 		return b.personalMediaProblem(r)
 	case "find":
@@ -197,7 +214,7 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		w.sendHostResult(client, event.ID, string(data), false)
 		return
 	}
-	if r.Ref != "" {
+	if r.Ref != "" && r.Action != "edit" {
 		id, err := b.db.ResolveReference(b.bot.ID, key.chat, key.thread, r.Ref)
 		if err != nil || id <= 0 {
 			w.sendHostResult(client, event.ID, b.local("Use a current reference from find in this topic.", "请使用本话题 find 查到的有效 ref."), true)
@@ -206,12 +223,12 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		messageID = id
 	}
 	timeout := 2 * time.Minute
-	if r.Action == "album" || r.Action == "video_note" || r.Action == "voice" {
+	if r.Action == "album" || r.Action == "video_note" || r.Action == "voice" || r.Blocks != nil {
 		timeout = 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, timeout)
 	w.hostRequests[event.ID] = cancel
-	result := sendResult{id: event.ID, client: client, generation: w.binding.Generation, social: true}
+	result := sendResult{id: event.ID, client: client, generation: w.binding.Generation, social: r.Action}
 	workspace := w.binding.Workspace
 	w.background.Add(1)
 	go func() {
@@ -220,6 +237,8 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		select {
 		case b.mediaSlots <- struct{}{}:
 			switch r.Action {
+			case "compose", "edit", "emojis":
+				result.notice, result.err = b.deliverLetter(ctx, key, workspace, r)
 			case "album", "video_note":
 				result.err = b.sendPersonalMedia(ctx, key, workspace, r)
 			case "voice":
@@ -240,9 +259,19 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 
 func (w *worker) finishSocial(result sendResult) {
 	if result.err != nil {
-		w.sendHostResult(result.client, result.id, w.b.socialFailure(), true)
+		if result.notice == "" {
+			result.notice = w.b.socialFailure()
+		}
+		w.sendHostResult(result.client, result.id, result.notice, true)
+		return
+	}
+	if result.social == "emojis" {
+		w.sendHostResult(result.client, result.id, result.notice, false)
 		return
 	}
 	w.assistantDelivery.socialSent = true
-	w.sendHostResult(result.client, result.id, w.b.local("Sent to the current Telegram chat.", "已发送到当前 Telegram 话题.")+noTextHint, false)
+	if result.notice == "" {
+		result.notice = w.b.local("Sent to the current Telegram chat.", "已发送到当前 Telegram 话题.")
+	}
+	w.sendHostResult(result.client, result.id, result.notice+noTextHint, false)
 }

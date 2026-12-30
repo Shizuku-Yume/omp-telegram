@@ -1143,6 +1143,10 @@ Albums are worker-local collections keyed by media group and sender. The first m
 
 ### Outgoing snapshots and target authority
 
+`telegram_social compose` sends one `sendRichMessage`. Its `value` is Markdown; alternatively `blocks` is an ordered list of 1–64 items. `plain`, `mark`, `spoiler`, `sup`, `sub` and `emoji` form inline runs; `text`, `details`, `quote`, `divider` and `photo` are separate blocks. Only the renderer emits HTML and media references. Photos use private workspace snapshots and one multipart request. `effect` selects a free private-chat effect by name. `emojis` is read-only; a batch lookup supplies alternatives before sending. Telegram makes the final permission decision. A rejection or an uncertain result never triggers a second send or plain-text downgrade.
+
+`edit` requires the same content fields and a current `find` token for a bot-authored text reply in the same chat and thread. The store excludes control messages and coordinates edits with outbox refreshes. Successful or ambiguous edits retire the old text match while keeping the token. This never writes edited text to the session transcript or a second message archive.
+
 In personal chat, a successfully queued attachment or a delivered social action offers the model an optional `[telegram:no-text]` finish. OMP retries empty assistant stops. The bridge consumes only a standalone finish after such an action, hides partial prefixes in drafts, and keeps ordinary text and delivery errors. This control never confirms an upload.
 
 `telegram_send` is an essential host tool available only during an active Telegram request. Its arguments contain a workspace path, optional `photo`/`document` kind, and caption, never a Telegram destination. The bridge fixes the destination to the current conversation, defaults to `document`, rejects unknown fields/kinds, deduplicates outstanding request IDs, and bounds pending host requests to 16. Results are fenced by originating client and generation.

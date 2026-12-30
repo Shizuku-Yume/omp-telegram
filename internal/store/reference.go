@@ -24,7 +24,16 @@ CREATE TRIGGER IF NOT EXISTS trim_personal_references AFTER INSERT ON personal_r
   ORDER BY created_at DESC,message_id DESC LIMIT -1 OFFSET 512);
  DELETE FROM personal_references WHERE rowid IN (
   SELECT rowid FROM personal_references ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET 8192);
-END;`
+END;
+CREATE TABLE IF NOT EXISTS personal_edits (
+ bot INTEGER NOT NULL, chat INTEGER NOT NULL, thread INTEGER NOT NULL,
+ message_id INTEGER NOT NULL, outbox_id INTEGER, PRIMARY KEY(bot,chat,thread,message_id));
+-- An interrupted request may have reached Telegram. Retire its original
+-- body before startup releases the shared actions_pending=2 claims.
+UPDATE outbox SET header_editable=0,header_pending=0 WHERE id IN (SELECT outbox_id FROM personal_edits);
+UPDATE personal_references SET outbox_id=NULL WHERE (bot,chat,thread,message_id) IN
+ (SELECT bot,chat,thread,message_id FROM personal_edits);
+DELETE FROM personal_edits;`
 
 type PersonalReference struct {
 	Ref        string `json:"ref"`
@@ -55,6 +64,70 @@ func (s *Store) ResolveReference(bot, chat, thread int64, token string) (int64, 
 	var id int64
 	err := s.DB.QueryRow(`SELECT message_id FROM personal_references WHERE bot=? AND chat=? AND thread=? AND token=?`, bot, chat, thread, token).Scan(&id)
 	return id, err
+}
+
+// BeginPersonalEdit also claims direct sends, which have no outbox row.
+// Keep the claim independent of reference trimming. A submitted turn can
+// still attach buttons or finalize a header, even after its first bubble sent.
+func (s *Store) BeginPersonalEdit(ctx context.Context, bot, chat, thread int64, ref string) (int64, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var messageID, outboxID int64
+	err = tx.QueryRowContext(ctx, `INSERT INTO personal_edits(bot,chat,thread,message_id,outbox_id)
+SELECT r.bot,r.chat,r.thread,r.message_id,r.outbox_id FROM personal_references r
+WHERE r.bot=? AND r.chat=? AND r.thread=? AND r.token=? AND r.message_id>0
+ AND r.kind='assistant_text' AND r.inbox_id IS NULL AND (r.outbox_id IS NULL OR EXISTS (
+ SELECT 1 FROM outbox o WHERE o.id=r.outbox_id AND o.chat=r.chat AND o.thread=r.thread AND o.message_id=r.message_id
+ AND o.state='done' AND o.kind='text' AND o.assistant_body=1
+ AND o.header_pending=0 AND o.actions_pending=0 AND o.final_actions=''
+ AND NOT EXISTS (SELECT 1 FROM final_actions WHERE outbox_id=o.id)
+ AND NOT EXISTS (SELECT 1 FROM inbox WHERE id=o.inbox_id AND state IN ('pending','submitted','delivering'))))
+ON CONFLICT DO NOTHING RETURNING message_id,coalesce(outbox_id,0)`, bot, chat, thread, ref).Scan(&messageID, &outboxID)
+	if err != nil {
+		return 0, err
+	}
+	if outboxID != 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE outbox SET actions_pending=2 WHERE id=?`, outboxID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return messageID, nil
+}
+
+// FinishPersonalEdit treats uncertain deliveries as edited. A definitive
+// rejection leaves the original search source and any late quota update intact.
+func (s *Store) FinishPersonalEdit(ctx context.Context, bot, chat, thread, messageID int64, edited bool) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var outboxID int64
+	err = tx.QueryRowContext(ctx, `DELETE FROM personal_edits WHERE bot=? AND chat=? AND thread=? AND message_id=?
+RETURNING coalesce(outbox_id,0)`, bot, chat, thread, messageID).Scan(&outboxID)
+	if err != nil {
+		return err
+	}
+	if outboxID != 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE outbox SET actions_pending=0,
+header_editable=CASE WHEN ? THEN 0 ELSE header_editable END,
+header_pending=CASE WHEN ? THEN 0 ELSE header_pending END WHERE id=?`, edited, edited, outboxID); err != nil {
+			return err
+		}
+		if edited {
+			if _, err := tx.ExecContext(ctx, `UPDATE personal_references SET outbox_id=NULL
+WHERE bot=? AND chat=? AND thread=? AND message_id=?`, bot, chat, thread, messageID); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 // Do not expose payloads, headers, quotes, filenames, or previews. A literal

@@ -9,7 +9,7 @@ build:
 
 # Cross-compile the private chat build without modifying the running service.
 arm64:
-    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w -X main.Version=v0.18.2-personal.11' -o omp-telegram-linux-arm64 ./cmd/omp-telegram
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags '-s -w -X main.Version=v0.18.2-personal.12' -o omp-telegram-linux-arm64 ./cmd/omp-telegram
 
 # Format with the module's Go version, matching CI.
 fmt:

@@ -19,6 +19,7 @@
   document.head.append(style);
 
   const states = {running:'进行中', pending:'等待中', completed:'完成', done:'已完成', failed:'失败',
+    delivering:'附件发送中', receipt_expired:'回执已过期',
     aborted:'已停止', cancelled:'已取消', uncertain:'结果未确认', waiting:'等待回复', review:'待验收', closed:'已结案'};
   const clock = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit', minute:'2-digit', second:'2-digit', hour12:false});
   const date = new Intl.DateTimeFormat('zh-CN', {month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false});

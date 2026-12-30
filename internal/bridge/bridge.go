@@ -4955,7 +4955,13 @@ func (w *worker) finishResult(localOnly bool) {
 		} else if target == 0 {
 			header = ""
 		}
-		target, err := w.completeAssistantResult(taskID, target, header, parts, truncated, hasBody)
+		state := store.InboxDone
+		var err error
+		if localOnly && !w.hasAssistantBody() && !w.assistantDelivery.socialSent && w.assistantDelivery.attachments > 0 {
+			state, err = w.b.db.FinishAttachmentTurn(w.ctx, taskID, w.key.chat, w.key.thread, w.artifactTask(), w.assistantDelivery.attachments)
+		} else {
+			target, err = w.completeAssistantResult(taskID, target, header, parts, truncated, hasBody)
+		}
 		if err != nil {
 			if w.ctx.Err() == nil {
 				w.b.storeLog.Error("final result commit failed", "event", "final_commit_failed")
@@ -4986,7 +4992,7 @@ func (w *worker) finishResult(localOnly bool) {
 			w.sub2api.provider = w.replyStatus.provider
 		}
 		w.cancelHostRequests()
-		w.logTaskComplete(taskID, "done")
+		w.logTaskComplete(taskID, string(state))
 		w.clearTask()
 		w.clearTaskConfirmations()
 		w.cleanupCompletedProgress(taskID)
@@ -5226,8 +5232,8 @@ func (w *worker) finishConfirmedReply() {
 	switch {
 	case w.hasAssistantBody():
 		w.finishReplyWithStatus(false)
-	case w.assistantDelivery.socialSent:
-		// Telegram already acknowledged the reply. Retire any preview without a text receipt.
+	case w.assistantDelivery.socialSent || w.assistantDelivery.attachments > 0:
+		// Social replies are acknowledged inline. Queued attachments settle in the outbox.
 		w.finishResult(true)
 	default:
 		w.finishUncertain(w.tr(i18n.Msg.OmpEndedWithoutConfirmedTextResultTaskOutcomeUncertain))

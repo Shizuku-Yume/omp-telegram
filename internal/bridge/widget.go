@@ -139,7 +139,7 @@ func (w *worker) panelWidget(p *panelCall) {
 		if err != nil {
 			var rejection *telegram.APIError
 			if errors.As(err, &rejection) && rejection.Code == 400 && strings.Contains(rejection.Description, "INPUT_MEDIA_WIDGET_NOT_ALLOWED") {
-				p.fail("Telegram 暂未开放提醒卡片，已保留普通提醒和操作按钮。无需更换客户端。")
+				p.fail("Telegram 拒绝了这次测试卡片的发送请求，仍使用普通提醒。")
 				return
 			}
 			p.fail("未确认测试卡片送达，仍使用普通提醒。")
@@ -197,8 +197,8 @@ func (w *worker) handleWidget(in incoming) {
 	if q.Data == "enable" && !s.Enabled && s.Test == q.MessageID && s.Expires > time.Now().Unix() {
 		// A successful send alone is not a compatibility test: require both
 		// an owner tap from this exact message and the in-place data update.
-		if b.tg.EditWidget(ctx, s.Owner, s.Test, "测试通过，正在启用…") != nil {
-			_ = b.tg.AnswerWidget(ctx, q.ID, "测试失败，仍使用普通提醒。")
+		if b.tg.EditWidget(ctx, s.Owner, s.Test, "已收到确认，正在启用…") != nil {
+			_ = b.tg.AnswerWidget(ctx, q.ID, "未能更新测试卡片，仍使用普通提醒。")
 			return
 		}
 		text := "测试未完成，仍使用普通提醒。"

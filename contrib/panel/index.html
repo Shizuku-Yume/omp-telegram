@@ -95,7 +95,7 @@ dialog .actions { padding: 0 }
 .dashboard button { display:flex; flex-direction:column; gap:5px; align-items:center; font-size:13px; padding:8px 0; position:relative }
 .dashboard .badge { width:35px; height:35px; border-radius:12px }
 .dashboard .indicator { position:absolute; left:calc(50% + 9px); top:3px; color:var(--on-fill); background:var(--fill); min-width:18px; padding:0 4px; border-radius:10px; font-size:12px }
-.dashboard small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:100%; padding-inline:3px; margin:0; font-size:11px }
+.dashboard small { max-width:100%; padding-inline:3px; margin:0; font-size:11px; text-align:center; overflow-wrap:anywhere }
 .overview { padding:0 14px 10px }
 .overview .topic { padding:3px 0; min-height:47px; font-size:16px }
 .overview .copy { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
@@ -231,7 +231,8 @@ function topicName() {
 }
 function scope() {
   if (page === 'display') return '适用于所有私聊话题';
-  if (['reminders','activity','memory','widget'].includes(page)) return '全部话题';
+  if (page === 'widget') return '仅发送到主会话';
+  if (['reminders','activity','memory'].includes(page)) return '全部话题';
   return topicName();
 }
 function header() {
@@ -491,7 +492,7 @@ function renderHome() {
   tile('sessions','会话'); tile('queue','任务',home.queued); tile('timeline','轨迹'); tile('artifacts','成果');
   if(home.hasActivity){
     tile('reminders','日程',calendar?.count); tile('memory','记忆');
-    tile('activity','近况',0,calendar?.activity?.split(' · ')[0].slice(0,5));
+    tile('activity','近况',0,calendar?.activity);
   }
   tile('display','显示');
   content.replaceChildren(overview,attention,quicks,grid);

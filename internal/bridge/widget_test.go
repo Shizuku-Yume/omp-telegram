@@ -93,8 +93,8 @@ esac
 	f.rejectSend = true
 	blocked := &panelCall{Action: "widget", Value: "test", ctx: t.Context(), reply: make(chan panelReply, 1)}
 	w.panelWidget(blocked)
-	if !strings.Contains((<-blocked.reply).Error, "Telegram 暂未开放") || state(false).Test != 0 {
-		t.Fatal("server rejection left a pending widget, or told the user to troubleshoot a working client")
+	if msg := (<-blocked.reply).Error; !strings.Contains(msg, "拒绝了这次") || !strings.Contains(msg, "普通提醒") || state(false).Test != 0 {
+		t.Fatalf("expected a rejected test with ordinary reminders and no pending widget, got %q", msg)
 	}
 	f.rejectSend = false
 	panel("test")

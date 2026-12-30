@@ -5,7 +5,7 @@
     const {items, previous, more} = await api('memory_list', JSON.stringify({query, offset}));
     const input = el('input', '');
     input.type = 'search';
-    input.placeholder = '搜一搜我记得的事';
+    input.placeholder = '搜索记忆';
     input.setAttribute('aria-label', '搜索记忆');
     input.maxLength = 100;
     input.value = query;
@@ -22,7 +22,7 @@
     for (const item of items) {
       list.append(button('row', () => run(() => showDetail(item.key, query, offset)), copy(item.preview)));
     }
-    if (!items.length) list.append(text(query ? '没找到相符的记忆，换个词试试。' : '还没有可以展示的记忆。'));
+    if (!items.length) list.append(text(query ? '未找到匹配的记忆' : '暂无可显示的记忆'));
     content.replaceChildren(input, actions, heading(query ? '搜索结果' : '关于你'), list);
     if (offset || more) {
       const pages = el('div', 'actions pager');
@@ -30,7 +30,7 @@
       if (more) pages.append(button('', () => run(() => showList(query, offset + items.length)), '下一页'));
       content.append(pages);
     }
-    content.append(note('这里只展示关于你的部分记忆。提醒、私人想法和内部笔记不会出现在这里。'));
+    content.append(note('仅显示部分记忆，不含提醒、私人想法和内部笔记。'));
     window.scrollTo(0, 0);
   }
 
@@ -38,11 +38,11 @@
     const entry = await api('memory_detail', JSON.stringify({key}));
     const backToList = () => run(() => showList(query, offset));
     const actions = el('div', 'actions pager', button('', backToList, '返回列表'));
-    content.replaceChildren(heading('我记得'), card(text(entry.text)), actions);
+    content.replaceChildren(heading('记忆详情'), card(text(entry.text)), actions);
     if (entry.editable) {
       actions.append(button('', () => edit(key, entry.text, actions), '更正记忆'));
     } else {
-      content.append(note('这条记忆还关联着其他内容，请在聊天里告诉我哪里记错了。'));
+      content.append(note('这条记忆与其他内容关联，需在聊天中更正。'));
     }
     window.scrollTo(0, 0);
   }

@@ -29,6 +29,76 @@ func requireStoreOK(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestAttachmentTurnWaitsForEveryReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		first, last OutboxState
+		want        InboxState
+	}{
+		{"all-sent", OutboxDone, OutboxDone, InboxDone},
+		{"partial-failure", OutboxFailed, OutboxDone, InboxFailed},
+		{"lost-response", OutboxFailed, OutboxUncertain, InboxUncertain},
+		{"recovery", OutboxDone, OutboxSending, InboxUncertain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := openTestStore(t, dir)
+			if tc.name == "recovery" {
+				// Simulate the previous release's database at the same core schema version.
+				_, err := s.DB.Exec("DROP TRIGGER settle_attachment_turn; DROP TABLE attachment_turns")
+				requireStoreOK(t, err)
+				requireStoreOK(t, s.Close())
+				s = openTestStore(t, dir)
+			}
+			requireStoreOK(t, s.Accept(42, []byte(`{"update_id":42}`)))
+			requireStoreOK(t, s.Mark(42, InboxSubmitted))
+			for _, name := range []string{"a", "b"} {
+				requireStoreOK(t, s.EnqueueArtifact(7, 11, "turn", "document", name, name, ""))
+			}
+			claim := func() Output {
+				o, err := s.ClaimNextOutput(t.Context(), time.Now().Unix())
+				requireStoreOK(t, err)
+				return o
+			}
+			requireStoreOK(t, s.MarkOutput(claim().ID, tc.first))
+			last := claim()
+			state, err := s.FinishAttachmentTurn(t.Context(), 42, 7, 11, "turn", 2)
+			requireStoreOK(t, err)
+			if state != InboxDelivering {
+				t.Fatalf("settled with one send in flight: %s", state)
+			}
+			// Let retention remove even the early receipt while the last upload is active.
+			cleaned, err := s.CleanupMessages(t.Context(), time.Now().Add(time.Hour).Unix())
+			requireStoreOK(t, err)
+			if cleaned.Inbox != 0 || cleaned.Outbox != 1 {
+				t.Fatalf("unexpected retention during delivery: %+v", cleaned)
+			}
+			if tc.last == OutboxSending {
+				for range 2 {
+					requireStoreOK(t, s.Close())
+					s = openTestStore(t, dir)
+				}
+				notice := claim()
+				if notice.Kind != "text" || notice.Chat != 7 || notice.Thread != 11 || notice.Text != "Attachment delivery uncertain. It will not be replayed automatically." {
+					t.Fatalf("wrong recovery notice: %+v", notice)
+				}
+				requireStoreOK(t, s.MarkOutput(notice.ID, OutboxDone))
+			} else {
+				requireStoreOK(t, s.RetryOutput(last.ID, time.Now().Unix()))
+				requireStoreOK(t, s.MarkOutput(claim().ID, tc.last))
+			}
+			requireStoreOK(t, s.DB.QueryRow("SELECT state FROM inbox WHERE id=42").Scan(&state))
+			if state != tc.want {
+				t.Fatalf("attachment turn=%s, want %s", state, tc.want)
+			}
+			if _, err := s.NextOutput(); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatalf("terminal send became replayable: %v", err)
+			}
+		})
+	}
+}
+
 func requireNoActivityTable(t *testing.T, s *Store) {
 	t.Helper()
 	var count int

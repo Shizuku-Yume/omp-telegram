@@ -40,14 +40,21 @@ func (b *Bridge) fillTimelineArtifacts(ctx context.Context, binding store.Bindin
 	if len(tasks) == 0 {
 		return
 	}
-	counts, err := b.db.ArtifactCounts(ctx, binding, tasks)
+	receipts, err := b.db.ArtifactReceipts(ctx, binding, tasks)
 	if err != nil {
 		page.Incomplete = true
 		return
 	}
 	for i := range page.History {
 		entry := &page.History[i]
-		entry.ArtifactCount = counts[entry.ArtifactTask]
+		receipt := receipts[entry.ArtifactTask]
+		entry.ArtifactCount = receipt.Count
+		if entry.Status == string(store.InboxDelivering) {
+			entry.Status = string(receipt.State)
+			if entry.Status == "" {
+				entry.Status = "receipt_expired"
+			}
+		}
 	}
 }
 

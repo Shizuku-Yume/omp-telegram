@@ -244,5 +244,5 @@ func (w *worker) finishSocial(result sendResult) {
 		return
 	}
 	w.assistantDelivery.socialSent = true
-	w.sendHostResult(result.client, result.id, w.b.local("Sent to the current Telegram chat.", "已发送到当前 Telegram 话题."), false)
+	w.sendHostResult(result.client, result.id, w.b.local("Sent to the current Telegram chat.", "已发送到当前 Telegram 话题.")+noTextHint, false)
 }

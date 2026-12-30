@@ -167,6 +167,18 @@ test('auth expiry wipes the screen and fences an outstanding summary even after 
   assert.equal(requests.length,3);
 });
 
+test('testing a reminder card names the actual destination and cancellation sends nothing',async()=>{
+  const {requests,answer,click,$}=launch();
+  await answer(snapshot());
+  click('显示');await settle();
+  click('提醒卡片');await settle();
+  await answer({enabled:false,pending:false});
+  click('发送测试卡片');
+  assert.match($('dialog p').textContent,/主会话/);
+  assert.doesNotMatch($('dialog p').textContent,/全部话题/);
+  $('#cancel').onclick();await settle();
+  assert.equal(requests.some(req=>req.requestId),false);
+});
 test('offline writes never use cached success, replay or change a confirmed switch',async()=>{
   const {requests,view,context,events,click,answer,$,haptics}=launch();
   await answer(snapshot());click('显示');await settle();
@@ -215,4 +227,12 @@ test('calendar opens without a second summary; failure retains the month and sel
   requests.at(-1).fail();await settle();
   assert.equal(view.childNodes[0],month);
   assert.match(view.textContent,/2026-02-06 · 北京时间/);
+  assert.match(view.textContent,/暂无提醒/);
+});
+
+test('a refreshed activity tile keeps the whole warning, including the issue',async()=>{
+  const {answer,view}=launch();
+  await answer(snapshot(0,{calendar:null}));
+  await answer({count:0,activity:'交流渠道有异常'});
+  assert.match(view.textContent,/近况交流渠道有异常/);
 });

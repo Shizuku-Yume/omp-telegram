@@ -153,7 +153,7 @@
     content.replaceChildren(monthGrid(data), tabs, button('primary', () => edit(data), '添加提醒'));
     const scope = data.date || ({today:'今天与之前待处理的提醒', tomorrow:'明天', future:'后天起', completed:'最近的完成、送达与取消记录'})[data.group];
     content.append(heading(scope + ' · 北京时间'));
-    if (!data.items.length) content.append(card(text(data.group === 'completed' ? '还没有记录。' : '这里没有提醒。')));
+    if (!data.items.length) content.append(card(text(data.group === 'completed' ? '暂无记录' : '暂无提醒')));
     for (const item of data.items) content.append(entry(data, item));
     const pager = el('div', 'actions pager');
     const turn = offset => browse({group:data.group, month:data.month, date:data.date, offset});
@@ -170,7 +170,7 @@
     const data = await api('recent_activity');
     const rows = items => card(...items.map(item => el('div', 'row', copy(item.label,
       item.failed ? '检查未成功' + (item.at ? ' · 上次成功 ' + item.at : '') : item.at || '尚未检查'))));
-    if (data.pending.length) content.append(heading('还在处理'), card(...data.pending.map(item => text(item))));
+    if (data.pending.length) content.append(heading('待处理'), card(...data.pending.map(item => text(item))));
     content.append(heading('最近的联系与梦 · 北京时间'), data.recent.length ? rows(data.recent) : card(text('还没有记录。')));
     if (data.checks.length) content.append(heading('最近检查'), rows(data.checks));
     content.append(heading('约定'), card(button('row', () => openPage('reminders'), copy('查看提醒', '只看给你的安排'))));

@@ -17,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
+
+	"omp-telegram/internal/i18n"
 )
 
 const schemaVersion = 29
@@ -27,13 +29,14 @@ const pendingIDQueryBatchSize = 500
 type InboxState string
 
 const (
-	InboxPending   InboxState = "pending"
-	InboxSubmitted InboxState = "submitted"
-	InboxDone      InboxState = "done"
-	InboxCancelled InboxState = "cancelled"
-	InboxFailed    InboxState = "failed"
-	InboxIgnored   InboxState = "ignored"
-	InboxUncertain InboxState = "uncertain"
+	InboxPending    InboxState = "pending"
+	InboxSubmitted  InboxState = "submitted"
+	InboxDelivering InboxState = "delivering"
+	InboxDone       InboxState = "done"
+	InboxCancelled  InboxState = "cancelled"
+	InboxFailed     InboxState = "failed"
+	InboxIgnored    InboxState = "ignored"
+	InboxUncertain  InboxState = "uncertain"
 )
 
 // OutboxState identifies the durable lifecycle state of a Telegram delivery.
@@ -520,6 +523,9 @@ UPDATE inbox SET task_submission=1 WHERE state='submitted';`)
 	if e = ensureArtifactSchema(tx); e != nil {
 		return e
 	}
+	if _, e = tx.Exec(attachmentTurnSchema); e != nil {
+		return e
+	}
 	if e = ensurePanelSessionSchema(tx); e != nil {
 		return e
 	}
@@ -551,6 +557,15 @@ DROP INDEX IF EXISTS idx_final_actions_consumed;`); e != nil {
 	}
 	now := time.Now().Unix()
 	if e = markSubmittedBindingsInterrupted(tx); e != nil {
+		return e
+	}
+	// An interrupted upload has no live delivery loop to report uncertainty.
+	// Queue its notice in the same commit that retires the sending row below.
+	notice := i18n.Msg.AttachmentDeliveryUncertainWillNotReplayedAutomatically
+	if _, e = tx.Exec(`INSERT INTO outbox(chat,thread,text,state,created_at,updated_at,next_attempt_at)
+SELECT o.chat,o.thread,CASE WHEN (SELECT language FROM interface_language WHERE id=1)=? THEN ? ELSE ? END,'pending',?,?,?
+FROM outbox o JOIN attachment_turns t ON t.chat=o.chat AND t.thread=o.thread AND t.task=o.artifact_task
+WHERE o.state='sending'`, i18n.Chinese, i18n.Text(i18n.Chinese, notice), i18n.Text(i18n.English, notice), now, now, now); e != nil {
 		return e
 	}
 	if _, e = tx.Exec(`UPDATE inbox SET state='uncertain',updated_at=? WHERE state='submitted';
@@ -1052,6 +1067,62 @@ func (s *Store) Mark(id int64, state InboxState) error {
 		return fmt.Errorf("%w: %s", ErrInboxStateTransition, state)
 	}
 	return nil
+}
+
+// Only a textless personal turn needs a delivery join. Keep it separate from
+// outbox.inbox_id, which controls reply routing and progress replacement.
+// All terminal paths (including exhausted retries and restart recovery) update
+// outbox.state. Settle the owner in the same transaction as its last receipt.
+const attachmentTurnSchema = `
+CREATE TABLE IF NOT EXISTS attachment_turns(
+ chat INTEGER NOT NULL,thread INTEGER NOT NULL,task TEXT NOT NULL,
+ inbox_id INTEGER NOT NULL,remaining INTEGER NOT NULL,outcome TEXT NOT NULL,
+ PRIMARY KEY(chat,thread,task)
+);
+CREATE TRIGGER IF NOT EXISTS settle_attachment_turn AFTER UPDATE OF state ON outbox
+WHEN NEW.artifact_task IS NOT NULL AND OLD.state='sending' AND NEW.state<>'pending' AND NEW.state<>'sending'
+BEGIN
+ UPDATE attachment_turns SET remaining=remaining-1,outcome=CASE
+  WHEN outcome='uncertain' OR NEW.state='uncertain' THEN 'uncertain'
+  WHEN NEW.state IN ('failed','cancelled') THEN 'failed' ELSE outcome END
+ WHERE chat=NEW.chat AND thread=NEW.thread AND task=NEW.artifact_task;
+ UPDATE inbox SET state=t.outcome,updated_at=NEW.updated_at FROM attachment_turns AS t
+ WHERE t.chat=NEW.chat AND t.thread=NEW.thread AND t.task=NEW.artifact_task AND t.remaining=0
+ AND inbox.id=t.inbox_id AND inbox.state='delivering';
+END;
+CREATE UNIQUE INDEX IF NOT EXISTS attachment_turn_owner ON attachment_turns(inbox_id);
+CREATE TRIGGER IF NOT EXISTS retire_attachment_turn AFTER DELETE ON inbox
+BEGIN
+ DELETE FROM attachment_turns WHERE inbox_id=OLD.id;
+END;`
+
+// FinishAttachmentTurn releases the worker without treating enqueue as success.
+// Receipts may precede agent_end; only outstanding deliveries need a join row.
+func (s *Store) FinishAttachmentTurn(ctx context.Context, id, chat, thread int64, task string, count int) (InboxState, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	var remaining int
+	var state InboxState
+	err = tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE state IN ('pending','sending')),
+ CASE WHEN count(*)<>? OR count(*) FILTER (WHERE state='uncertain')>0 THEN 'uncertain'
+ WHEN count(*) FILTER (WHERE state IN ('failed','cancelled'))>0 THEN 'failed' ELSE 'done' END
+ FROM outbox WHERE chat=? AND thread=? AND artifact_task=?`, count, chat, thread, task).Scan(&remaining, &state)
+	if err != nil {
+		return "", err
+	}
+	if remaining > 0 {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO attachment_turns(chat,thread,task,inbox_id,remaining,outcome) VALUES(?,?,?,?,?,?)`, chat, thread, task, id, remaining, state); err != nil {
+			return "", err
+		}
+		state = InboxDelivering
+	}
+	if _, err = completeInboxWithRepliesTx(ctx, tx, id, chat, thread, state, nil, 0, "", false, nil, true); err != nil {
+		return "", err
+	}
+	return state, tx.Commit()
 }
 
 // FinishSubmitted settles a submitted inbox row without changing root-task transitions.

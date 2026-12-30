@@ -1147,7 +1147,12 @@ func (w *worker) queueProduct(client *omp.Client, id, task string, file media.Fi
 		w.b.fail(err)
 		return
 	}
-	w.sendHostResult(client, id, "Attachment queued for this Telegram conversation. Delivery is not yet confirmed.", false)
+	result := "Attachment queued for this Telegram conversation. Delivery is not yet confirmed."
+	if w.personal() && !w.research.root {
+		w.assistantDelivery.attachments++
+		result += noTextHint
+	}
+	w.sendHostResult(client, id, result, false)
 }
 
 func (w *worker) drainMediaResults() {

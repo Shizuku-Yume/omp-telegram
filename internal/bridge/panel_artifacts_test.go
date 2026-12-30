@@ -18,6 +18,43 @@ import (
 	"omp-telegram/internal/telegram"
 )
 
+func TestPanelAttachmentOnlyHistoryFollowsReceipts(t *testing.T) {
+	for _, result := range []store.OutboxState{store.OutboxDone, store.OutboxFailed, store.OutboxUncertain} {
+		t.Run(string(result), func(t *testing.T) {
+			w := timelineWorker(t)
+			db, b, id, task := w.b.db, w.binding, w.active, w.artifactTask()
+			requireStoreOK(t, db.Accept(id, []byte(`{"update_id":11}`)))
+			requireStoreOK(t, db.Mark(id, store.InboxSubmitted))
+			requireStoreOK(t, db.EnqueueArtifact(b.Chat, b.Thread, task, "document", "", "a.pdf", ""))
+			o, err := db.ClaimNextOutput(w.ctx, math.MaxInt64)
+			requireStoreOK(t, err)
+			state, err := db.FinishAttachmentTurn(w.ctx, id, b.Chat, b.Thread, task, 1)
+			requireStoreOK(t, err)
+			w.logTaskComplete(id, string(state))
+			w.active = 0
+			check := func(status string, count int) {
+				t.Helper()
+				history := readTimeline(t, w, "").History
+				if len(history) != 1 || history[0].Status != status || history[0].ArtifactCount != count {
+					t.Fatalf("expected %s with %d files, got %+v", status, count, history)
+				}
+			}
+			check("delivering", 0)
+			count := 0
+			if result == store.OutboxDone {
+				requireStoreOK(t, db.MarkAttachmentDelivered(o.ID, b.Bot, 123))
+				count = 1
+			} else {
+				requireStoreOK(t, db.MarkOutput(o.ID, result))
+			}
+			check(string(result), count)
+			_, err = db.DB.Exec("DELETE FROM inbox WHERE id=?", id)
+			requireStoreOK(t, err)
+			check("receipt_expired", count)
+		})
+	}
+}
+
 func TestPanelArtifactsLateTaskReceipts(t *testing.T) {
 	w := timelineWorker(t)
 	b, db, ctx := w.binding, w.b.db, w.ctx

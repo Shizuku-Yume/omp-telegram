@@ -23,8 +23,9 @@ import (
 
 // Concurrent execution is required for the attachment ordering probe.
 func realOMPSameAssistantBatch(t *testing.T, binary string) {
-	for _, scenario := range []string{"success", "failure", "stop", "personal-topic"} {
+	for _, scenario := range []string{"success", "failure", "stop", "personal-topic", "personal-file-only"} {
 		t.Run(scenario, func(t *testing.T) {
+			personal := strings.HasPrefix(scenario, "personal-")
 			root, err := filepath.Abs(t.TempDir())
 			requireStoreOK(t, err)
 			for _, name := range []string{"home", "agent", "workspace", "sessions", "data", "tmp"} {
@@ -85,7 +86,7 @@ func realOMPSameAssistantBatch(t *testing.T, binary string) {
 			requireStoreOK(t, os.WriteFile(filepath.Join(workspace, "artifact.txt"), []byte("old bytes\n"), 0600))
 			hostSeen := false
 			until := func(ready func() bool) { realOMPBatchUntil(t, w, harness, &hostSeen, ready) }
-			if scenario == "personal-topic" {
+			if personal {
 				w.key.chat = 7
 				w.b.cfg.PersonalChat = true
 				w.b.cfg.ProgressMode = "summary"
@@ -106,7 +107,7 @@ func realOMPSameAssistantBatch(t *testing.T, binary string) {
 			})
 			// A control operation must complete while the host tool is fenced; it
 			// also gives the asynchronous attachment preparation a chance to run.
-			if scenario == "personal-topic" {
+			if personal {
 				w.handle(topicPersonalInput(t, w, 101, "/fast"))
 				w.dispatch()
 			} else {
@@ -134,6 +135,17 @@ func realOMPSameAssistantBatch(t *testing.T, binary string) {
 				return
 			}
 			requireStoreOK(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
+			if scenario == "personal-file-only" {
+				until(func() bool { return !w.taskActive() })
+				if state := queueState(t, w, 100); state != "delivering" {
+					t.Fatalf("file-only turn before delivery: %s", state)
+				}
+				deliverReplies(t, w)
+				if queueState(t, w, 100) != "done" || len(researchReplies(t, w, 100)) != 0 {
+					t.Fatal("native attachment was not a standalone reply")
+				}
+				return
+			}
 			until(func() bool { return queueState(t, w, 100) == "done" })
 			if scenario == "failure" {
 				assertNoDocument()
@@ -180,8 +192,9 @@ func (p *realOMPBatchProvider) serve(w http.ResponseWriter, r *http.Request) {
 		Model    string `json:"model"`
 		Stream   bool   `json:"stream"`
 		Messages []struct {
-			Role       string `json:"role"`
-			ToolCallID string `json:"tool_call_id"`
+			Role       string          `json:"role"`
+			ToolCallID string          `json:"tool_call_id"`
+			Content    json.RawMessage `json:"content"`
 		} `json:"messages"`
 		Tools []struct {
 			Function struct {
@@ -200,7 +213,13 @@ func (p *realOMPBatchProvider) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, message := range request.Messages {
 		bashResult = bashResult || message.Role == "tool" && message.ToolCallID == "call-batch-bash"
-		sendResult = sendResult || message.Role == "tool" && message.ToolCallID == "call-batch-send"
+		if message.Role == "tool" && message.ToolCallID == "call-batch-send" {
+			sendResult = true
+			if p.scenario == "personal-file-only" && !strings.Contains(string(message.Content), noTextReply) {
+				p.harness.reject(w, "file tool did not offer a textless finish")
+				return
+			}
+		}
 	}
 	p.harness.mu.Lock()
 	p.harness.calls++
@@ -233,7 +252,11 @@ func (p *realOMPBatchProvider) serve(w http.ResponseWriter, r *http.Request) {
 		}}, nil)
 		emit(map[string]any{}, "tool_calls")
 	} else {
-		emit(map[string]any{"content": "batch-complete"}, nil)
+		if p.scenario == "personal-file-only" {
+			emit(map[string]any{"content": noTextReply}, nil)
+		} else {
+			emit(map[string]any{"content": "batch-complete"}, nil)
+		}
 		emit(map[string]any{}, "stop")
 	}
 	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")

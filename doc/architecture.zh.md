@@ -257,7 +257,7 @@ Root 请求发送前, inbox 必须已持久标记为 `submitted`. Steer 先验�
 | `agent_end` 未显式设置 `isTerminal:false`, 且有确认 assistant 文本 | `done`, 仍须满足 steer settlement, 并应用下列 assistant 错误/取消 metadata. |
 | Assistant `stopReason:"aborted"` | `cancelled`, 保留已有部分文本. |
 | Assistant error stop reason, 非空 `errorMessage`/`errorClassificationMessage`, 或非零 `errorStatus` | `uncertain`, 保留已有部分文本和安全通知. |
-| terminal 事件没有确认文本 | `uncertain`, 明确完成的本地原生命令除外. |
+| terminal 事件没有确认文本 | `uncertain`, 明确完成的本地原生命令、已送达的个人社交动作和按投递回执结算的个人纯附件回复除外. |
 
 Terminal metadata 优先于当前 agent run 的 `message_end` metadata 缓存. 已完成正文已属于持久 outbox, 不被 terminal 快照替换. RPC v2 可能省略不变的前缀, 因此 worker 按所有 role 的位置及原始 `messageCount` 对账, 仅保留当前未提交文字和最新终结 metadata. Continuation 的 `agent_start` 开启新轮, 不丢弃此前已排入输出或任务级资源计数. 任务结算和 teardown 清空临时投递状态. 没有活动桥接 owner 的迟到/主动 `agent_start` 不能重启 typing 或卡住队列. 托管研究仍使用独立的逐轮交付生命周期.
 
@@ -1143,6 +1143,8 @@ Schema 版本 26 增加 `topic_names.explicit`. 显式改名成功时, 与匹配
 
 ### 输出快照与目标权限
 
+个人聊天中成功排队的附件或已送达的社交动作允许模型用 `[telegram:no-text]` 结束回复, 避免 OMP 对空答自动重试. 网关只在本轮已有此类动作时消费独立结束标记, 草稿不展示标记前缀. 正文和发送错误照常保留, 标记本身不确认附件送达.
+
 `telegram_send` 是 essential host tool, 只在活跃 Telegram 请求期间可用. 参数包含 workspace 路径, 可选 `photo`/`document` 类型及 caption, 不包含 Telegram 目标. Bridge 固定发送到当前对话, 默认使用 `document`, 拒绝未知字段/类型, 对未完成 request ID 去重, 最多保留 16 个待处理 host request. 结果按来源 client 和 generation 加 fence.
 
 对于已观察到的 assistant 工具调用批次, worker 使用有序 call ID 而不是工具启动顺序, 让 `telegram_send` 等待同批较早的调用成功完成. 较早调用失败、取消或已观察批次无法安全关联时, 发送失败. 后续调用不会阻挡发送, 以避免依赖环. 等待期间 worker 继续消费 RPC 事件并处理控制; host 取消或 runtime 关闭会清除等待请求. 没有观察到批次的 host 调用保留旧版无关联行为, 因为单个 RPC 帧无法区分缺失的批次元数据.
@@ -1154,6 +1156,8 @@ Schema 版本 26 增加 `topic_names.explicit`. 显式改名成功时, 与匹配
 | 限制 | Document: 50,000,000 字节. Photo: 10,000,000 字节, 可完整解码的 JPEG/PNG, 最多 1600 万像素, 宽高和最多 10000, 长宽比最多 20. Caption: 1024 个 UTF-16 单位. |
 | Upload | 使用 multipart 流, 不将整个文件载入内存; 重新打开时禁止跟随 symlink 并使用 nonblocking, 验证普通文件身份和大小限制. |
 | 确认 | Host tool 成功仅表示持久化入队, 不表示已交付. Host result 无法返回时保守地退役相关 runtime; 不重放任务来补造确认. |
+
+个人聊天正常结束的纯附件轮次按 chat、thread 和任务汇总本轮回执. 仍有附件在途时 inbox 进入 `delivering`, 不占用 worker. `attachment_turns` 记录剩余回执数和结果, 最后一条 outbox 终态更新在同一事务结算 inbox. 未确认优先于失败, 全部成功才是 `done`. 重启时中断的上传标记未确认, 不重放. 轨迹查询根据 inbox 解析 `delivering`, 不从可能已部分清理的附件推断结果. 清理 inbox 时一并移除关联.
 
 Confinement 是路径访问边界, 不是秘密识别, 也不是 OMP 其他工具的 sandbox. 附件元数据和工具定义只描述中转事实及实际执行的限制, 不额外添加内容策略或任务指令. 没有 caption 的附件仍会提交 OMP 任务, 并非仅保存文件.
 

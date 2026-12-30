@@ -71,7 +71,7 @@ func (w *worker) showActivity(action, id string) {
 	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
 	defer cancel()
 	if _, err = b.tg.Send(ctx, w.key.chat, w.key.thread, p.Text, telegram.SendOptions{Keyboard: w.activityKeyboard(p)}); err != nil {
-		w.say(b.local("Cannot show reminder buttons. Ask me about your reminders instead.", "按钮没能显示，可以直接问我有哪些提醒。"))
+		w.say(b.local("Reminder controls unavailable. Reopen the reminder list.", "提醒按钮暂不可用，请重新打开提醒列表。"))
 	}
 }
 func (w *worker) activityKeyboard(page activityPage) *telegram.Keyboard {

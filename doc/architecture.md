@@ -257,7 +257,7 @@ An unsolicited `agent_start` blocks every queue entry and session changes. Its i
 | `agent_end` not explicitly `isTerminal:false`, with confirmed assistant text | `done`, subject to steer settlement and assistant error/cancellation metadata below. |
 | Assistant `stopReason:"aborted"` | `cancelled`; retain available partial text. |
 | Assistant error stop reason, nonempty `errorMessage`/`errorClassificationMessage`, or nonzero `errorStatus` | `uncertain`; retain available partial text and a safe notice. |
-| Terminal event without confirmed text | `uncertain`, except confirmed local native-command completion. |
+| Terminal event without confirmed text | `uncertain`, except confirmed local native commands, delivered personal social actions and personal attachment-only replies awaiting or holding delivery receipts. |
 
 Terminal metadata takes precedence over cached `message_end` metadata for the current agent run. Completed bodies already belong to durable outbox and are never replaced by terminal snapshots. RPC v2 may omit an unchanged leading prefix, so the worker tracks all-role positions and the original `messageCount`, retaining only current uncommitted text and the latest terminal metadata. A continuation `agent_start` opens a new run without discarding earlier queued output or task-wide resource counters. Task settlement and teardown clear transient delivery state. A late/unsolicited `agent_start` without an active bridge owner cannot restart typing or wedge the queue. Managed research retains its separate per-round delivery lifecycle.
 
@@ -1143,6 +1143,8 @@ Albums are worker-local collections keyed by media group and sender. The first m
 
 ### Outgoing snapshots and target authority
 
+In personal chat, a successfully queued attachment or a delivered social action offers the model an optional `[telegram:no-text]` finish. OMP retries empty assistant stops. The bridge consumes only a standalone finish after such an action, hides partial prefixes in drafts, and keeps ordinary text and delivery errors. This control never confirms an upload.
+
 `telegram_send` is an essential host tool available only during an active Telegram request. Its arguments contain a workspace path, optional `photo`/`document` kind, and caption, never a Telegram destination. The bridge fixes the destination to the current conversation, defaults to `document`, rejects unknown fields/kinds, deduplicates outstanding request IDs, and bounds pending host requests to 16. Results are fenced by originating client and generation.
 
 For an observed assistant tool-call batch, the worker uses its ordered call IDs, not tool start order, to defer `telegram_send` until earlier calls finish successfully. It fails the send if an earlier call fails, is cancelled, or the observed batch cannot be safely correlated. Later calls never block the send, avoiding dependency cycles. The worker continues consuming RPC events and handling controls while a request waits; host cancellation and runtime teardown discard deferred requests. A host call without an observed batch retains the legacy unassociated behavior because the RPC frame alone cannot identify missing batch metadata.
@@ -1154,6 +1156,8 @@ For an observed assistant tool-call batch, the worker uses its ordered call IDs,
 | Limits | Documents: 50,000,000 bytes. Photos: 10,000,000 bytes, fully decodable JPEG/PNG, at most 16 million pixels, dimension sum at most 10000 and aspect ratio at most 20. Caption: 1024 UTF-16 units. |
 | Upload | Stream multipart data instead of loading the whole file; reopen with no-follow/nonblocking semantics and verify regular-file identity and limits. |
 | Acknowledgment | Host-tool success means durably queued, not delivered. Failure to return the host result retires the affected runtime conservatively; the task is not replayed to manufacture an acknowledgment. |
+
+A normally ended personal file-only turn aggregates its own attachment receipts by chat, thread and task. Outstanding uploads leave the inbox `delivering`, freeing the worker. `attachment_turns` tracks remaining receipts and outcome; the last terminal outbox transition settles the inbox atomically. Unknown delivery takes precedence over failure, and all uploads must succeed for `done`. Restart marks interrupted uploads uncertain rather than replaying them. Timeline reads resolve `delivering` against the durable inbox, not a possibly pruned set of files. Inbox retention removes the association.
 
 Confinement is a path-access boundary, not secret detection or a sandbox for OMP's other tools. Attachment metadata and tool definitions describe transport facts and enforced limits, without adding content policy or task instructions. Captionless uploads still submit OMP work; they are not save-only uploads.
 

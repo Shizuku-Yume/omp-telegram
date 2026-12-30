@@ -1917,6 +1917,113 @@ func TestUncertainAbortDoesNotLeakHostRequest(t *testing.T) {
 	assertLateHostAttachmentIgnored(t, w, result)
 }
 
+func TestPersonalAttachmentOnlyOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, notice string
+		beforeEnd             bool
+	}{
+		{"early-success", "done", "", true},
+		{"late-success", "done", "", false},
+		{"early-rejection", "failed", "Attachment delivery failed.", true},
+		{"late-rejection", "failed", "Attachment delivery failed.", false},
+		{"early-transport-error", "uncertain", "Attachment delivery uncertain.", true},
+		{"late-transport-error", "uncertain", "Attachment delivery uncertain.", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := personalTask(t)
+			f := http.DefaultTransport.(*fakeHTTP)
+			switch tc.outcome {
+			case "failed":
+				f.attachmentResponse = &fakeHTTPResponse{status: 400, body: `{"ok":false,"error_code":400,"description":"Bad Request: rejected"}`}
+			case "uncertain":
+				f.attachmentError = errors.New("lost upload response")
+			}
+			requireStoreOK(t, os.WriteFile(filepath.Join(w.binding.Workspace, "report.txt"), []byte("report"), 0600))
+			fenceSend(t, w, "request", "send", "report.txt")
+			w.preparedSend(fencePrepare(t, w))
+			if tc.beforeEnd {
+				deliverReplies(t, w)
+				if got := queueState(t, w, 99); got != "submitted" {
+					t.Fatalf("delivery settled an active model turn: %s", got)
+				}
+			}
+			w.event([]byte(`{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[]}]}`))
+			if !tc.beforeEnd {
+				if got := queueState(t, w, 99); got != "delivering" || w.taskActive() {
+					t.Fatalf("queued attachment settled early or held the worker: state=%s active=%d", got, w.active)
+				}
+				deliverReplies(t, w)
+			}
+			if got := queueState(t, w, 99); got != tc.outcome {
+				t.Fatalf("inbox=%s, want %s", got, tc.outcome)
+			}
+			var notices, attempts int
+			var text string
+			requireStoreOK(t, w.b.db.DB.QueryRow(`SELECT count(*),coalesce(group_concat(text),'') FROM outbox WHERE chat=7 AND kind='text'`).Scan(&notices, &text))
+			requireStoreOK(t, w.b.db.DB.QueryRow(`SELECT sum(attempt_count) FROM outbox WHERE chat=7 AND kind='document'`).Scan(&attempts))
+			if attempts != 1 || notices > 1 || (tc.notice == "") != (notices == 0) || !strings.HasPrefix(text, tc.notice) {
+				t.Fatalf("attempts=%d, notices=%d: %q", attempts, notices, text)
+			}
+		})
+	}
+}
+
+func TestPersonalTextlessFinishRequiresAction(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		action     bool
+	}{
+		{"no-action", noTextReply, false},
+		{"extra-text", noTextReply + " is an example", true},
+		{"only-media", noTextReply, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := personalTask(t)
+			w.assistantDelivery.socialSent = tc.action
+			w.stream.WriteString("[telegram:")
+			if tc.action && strings.Contains(w.personalFallbackProgress(time.Now()), "[telegram:") {
+				t.Fatal("partial control response leaked to preview")
+			}
+			w.stream.WriteString(strings.TrimPrefix(tc.text, "[telegram:"))
+			w.event([]byte(`{"type":"agent_end","messages":[{"role":"assistant","stopReason":"stop","content":[]}]}`))
+			got := researchReplies(t, w, 99)
+			if tc.name == "only-media" {
+				if len(got) != 0 || queueState(t, w, 99) != "done" {
+					t.Fatalf("unexpected extra message: %v", got)
+				}
+			} else if len(got) != 1 || got[0] != tc.text {
+				t.Fatalf("legitimate answer changed: %v", got)
+			}
+		})
+	}
+}
+
+func TestPersonalAttachmentDoesNotReplaceTerminalState(t *testing.T) {
+	for _, tc := range []struct{ name, reason, want string }{
+		{"no-send", "stop", "uncertain"},
+		{"cancel", "aborted", "cancelled"},
+		{"error", "error", "uncertain"},
+		{"ordinary", "stop", "uncertain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := personalTask(t)
+			if tc.name == "ordinary" {
+				w.b.cfg.PersonalChat = false
+			}
+			if tc.name != "no-send" {
+				requireStoreOK(t, os.WriteFile(filepath.Join(w.binding.Workspace, "report.txt"), []byte("report"), 0600))
+				fenceSend(t, w, "request", "send", "report.txt")
+				w.preparedSend(fencePrepare(t, w))
+			}
+			fenceEvent(t, w, map[string]any{"type": "agent_end", "messages": []any{map[string]any{"role": "assistant", "stopReason": tc.reason, "content": []any{}}}})
+			deliverReplies(t, w)
+			if got := queueState(t, w, 99); got != tc.want || len(researchReplies(t, w, 99)) != 1 {
+				t.Fatalf("lost terminal notice or wrong state: %s", got)
+			}
+		})
+	}
+}
+
 func TestFailedAttachmentDeliveryRemovesSnapshot(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

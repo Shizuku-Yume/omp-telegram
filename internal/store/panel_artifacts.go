@@ -118,29 +118,36 @@ AND chat=? AND thread=? AND state='done' AND kind IN ('photo','document','video'
 	return message, err
 }
 
-// Read receipts at display time, not when the task finishes: the outbox may
-// still be retrying part of a delivery, or retention may have pruned a row.
-func (s *Store) ArtifactCounts(ctx context.Context, b Binding, tasks []string) (map[string]int, error) {
+type ArtifactReceipt struct {
+	Count int
+	State InboxState
+}
+
+// Read both views in one snapshot. The last receipt can arrive before the
+// timeline write, and retention can remove individual copies independently.
+func (s *Store) ArtifactReceipts(ctx context.Context, b Binding, tasks []string) (map[string]ArtifactReceipt, error) {
 	keys, err := json.Marshal(tasks)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT artifact_task,count(*) FROM outbox
-WHERE chat=? AND thread=? AND artifact_bot=? AND artifact_bot>0 AND state='done' AND message_id>0
-AND kind IN ('photo','document','video','link') AND artifact_task IN (SELECT value FROM json_each(?))
-GROUP BY artifact_task`, b.Chat, b.Thread, b.Bot, string(keys))
+	rows, err := s.DB.QueryContext(ctx, `SELECT k.value,
+ (SELECT count(*) FROM outbox WHERE chat=? AND thread=? AND artifact_task=k.value
+  AND artifact_bot=? AND artifact_bot>0 AND state='done' AND message_id>0
+  AND kind IN ('photo','document','video','link')), coalesce(i.state,'')
+FROM json_each(?) AS k LEFT JOIN attachment_turns AS t ON t.chat=? AND t.thread=? AND t.task=k.value
+LEFT JOIN inbox AS i ON i.id=t.inbox_id`, b.Chat, b.Thread, b.Bot, string(keys), b.Chat, b.Thread)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	counts := make(map[string]int, len(tasks))
+	receipts := make(map[string]ArtifactReceipt, len(tasks))
 	for rows.Next() {
 		var task string
-		var count int
-		if err := rows.Scan(&task, &count); err != nil {
+		var receipt ArtifactReceipt
+		if err := rows.Scan(&task, &receipt.Count, &receipt.State); err != nil {
 			return nil, err
 		}
-		counts[task] = count
+		receipts[task] = receipt
 	}
-	return counts, rows.Err()
+	return receipts, rows.Err()
 }

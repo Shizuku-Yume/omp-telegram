@@ -204,7 +204,7 @@ The panel opens at the client's initial height and refreshes the visible dashboa
 - Personal mode collects up to 14 days of aggregate timings, tool failures, compression and delivery outcomes. It does not copy message content into statistics. The companion can inspect the past week without polling a paid model.
 - Personal chat replies do not automatically quote you. The agent can choose to quote or react to the current message or an indexed earlier message in the same topic. Telegram normally does not deliver reaction updates to private bots. An absent reaction is not a read receipt.
 - The agent can send a photo/video album (2–10 items) or a square MP4 video note up to 60 seconds. Use workspace files. Private originals stay in place. Use `personal_media export` to share an excerpt or a selected media copy.
-- Calendar, recent activity and memory correction need an extended `activity_command` adapter. [Telegram restricts production widgets](https://github.com/tdlib/telegram-bot-api/issues/947). If available, confirm the test card on your device in Display to enable them. This affects all clients; ordinary reminders remain the default.
+- Calendar, recent activity and memory correction need an extended `activity_command` adapter. The activity tile prioritizes delivery and service issues over routine work. Reminders use ordinary messages by default. To try widgets, send a test card from Display and confirm it in the main chat within 10 minutes. Only confirmation enables cards, across all devices.
 
 These optional `[telegram]` keys default to empty and require personal chat. Use trusted executables with absolute paths.
 
@@ -671,6 +671,8 @@ The model receives the album together, with sampled frames, approximate timestam
 Start the caption with a Skill alias, e.g. `/skill_ui_bin_builder build a gallery`, to run it with the attachment. Only `/skill_` aliases invoke skills from captions. Other commands such as `/stop` remain caption text.
 
 To receive a file, ask OMP directly, for example, "Send me the report as a file." OMP can return regular files from the current working directory. A message saying that an attachment was queued does not mean it has arrived; check the chat for the actual file.
+
+In personal chat, a file can be the whole reply. There is no extra text on success. The timeline distinguishes sending, delivery, failure and unknown delivery. If delivery is unknown, check the chat before asking for another copy.
 
 When OMP provides a tool-call batch, an attachment waits for earlier calls in that batch to succeed before its file is snapshotted. If an earlier call fails or is cancelled, the attachment is not queued. This does not turn Ask into an approval policy; an attachment already queued cannot be recalled by Stop.
 

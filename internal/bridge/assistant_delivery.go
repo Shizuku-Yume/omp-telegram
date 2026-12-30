@@ -26,8 +26,24 @@ type assistantDelivery struct {
 	bytes          int
 	body           bool
 	socialSent     bool
+	attachments    int
 	staged         bool
 	statusOutboxID int64
+}
+
+// OMP retries empty model stops. Offer an explicit textless finish only after
+// a Telegram action, and keep its streaming prefix out of disposable previews.
+const noTextReply = "[telegram:no-text]"
+const noTextHint = " If this is the entire reply, finish with only " + noTextReply + " instead of repeating it."
+
+func (d *assistantDelivery) visible(text string, preview bool) string {
+	if d.socialSent || d.attachments > 0 {
+		value := strings.TrimSpace(text)
+		if value == noTextReply || preview && strings.HasPrefix(noTextReply, value) {
+			return ""
+		}
+	}
+	return text
 }
 
 func (w *worker) hasAssistantBody() bool {
@@ -36,7 +52,7 @@ func (w *worker) hasAssistantBody() bool {
 
 // Interrupted results retain the uncommitted body and a truthful trailing notice.
 func (w *worker) remainingAssistantReplies(notice string) []string {
-	parts, _ := w.boundedAssistantReplies(w.stream.String())
+	parts, _ := w.boundedAssistantReplies(w.assistantDelivery.visible(w.stream.String(), true))
 	if notice != "" {
 		parts = append(parts, notice)
 	}
@@ -129,13 +145,14 @@ func (w *worker) acceptAssistantMessage(m message, enforceInputBudget, terminalO
 		return true
 	}
 	text := assistantText(m)
-	w.qualityAssistant(m, text != "")
-	if text != "" {
-		w.askCancelReceipt = false
-	}
 	if text == "" && (m.StopReason == "stop" || assistantTerminalState(m) != terminalDone) {
 		// A terminal metadata-only snapshot must not erase its streamed text.
 		text = w.stream.String()
+	}
+	text = w.assistantDelivery.visible(text, false)
+	w.qualityAssistant(m, text != "")
+	if text != "" {
+		w.askCancelReceipt = false
 	}
 	if terminalOnly && m.StopReason == "stop" && assistantTerminalState(m) == terminalDone {
 		return w.stageAssistantText(text, enforceInputBudget)
@@ -275,7 +292,7 @@ func (w *worker) queueYieldedAssistantTail(e rpcEvent) bool {
 	if staged {
 		header = w.intermediateAssistantHeader()
 	}
-	if !w.queueAssistantTextWithHeader(w.stream.String(), true, header) {
+	if !w.queueAssistantTextWithHeader(w.assistantDelivery.visible(w.stream.String(), false), true, header) {
 		return false
 	}
 	// With no snapshot, the streamed assistant is the next unseen position.
@@ -318,7 +335,7 @@ func (w *worker) reconcileAssistantMessages(e rpcEvent) bool {
 					if text != w.stream.String() {
 						w.askCancelReceipt = false
 					}
-					corrected := w.stageAssistantText(text, enforceInputBudget)
+					corrected := w.stageAssistantText(w.assistantDelivery.visible(text, false), enforceInputBudget)
 					if !corrected {
 						return false
 					}

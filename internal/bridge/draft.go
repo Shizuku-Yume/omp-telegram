@@ -82,7 +82,7 @@ func (w *worker) flushDraft(now time.Time) {
 	if elapsed < time.Second || (!active && w.stream.Len() == 0 && elapsed < progressInitialDelay) {
 		return
 	}
-	text := telegram.TailForTelegram(w.stream.String(), maxPreviewUnits)
+	text := telegram.TailForTelegram(w.assistantDelivery.visible(w.stream.String(), true), maxPreviewUnits)
 	header := ""
 	showSummary := w.displaySettings().Thinking && w.progress.Trace.publicSummary != ""
 	if active || showSummary || w.compacting || w.progress.Retrying || w.awaitingContinuation {
@@ -135,9 +135,10 @@ func (w *worker) personalFallbackProgress(now time.Time) string {
 			out.WriteString(status)
 		}
 	}
-	if available := min(maxPreviewUnits, maxProgressUnits-utf16Length(out.String())-2); available > 0 && w.stream.Len() != 0 {
+	preview := w.assistantDelivery.visible(w.stream.String(), true)
+	if available := min(maxPreviewUnits, maxProgressUnits-utf16Length(out.String())-2); available > 0 && preview != "" {
 		out.WriteString("\n\n")
-		out.WriteString(telegram.TailForTelegram(w.stream.String(), available))
+		out.WriteString(telegram.TailForTelegram(preview, available))
 	}
 	return out.String()
 }

@@ -342,27 +342,35 @@ func PersonalSnapshot(ctx context.Context, workspace, spoolRoot, path, kind, cap
 	return snapshot(ctx, workspace, spoolRoot, path, kind, caption, true)
 }
 
-var workbookPage = regexp.MustCompile(`(?i)/[a-f0-9]{16}/[0-9]+-[^/]+-[a-f0-9]+\.md$`)
+var workbookPage = regexp.MustCompile(`(?i)^(我的东西|我们的东西|工作)/(.*/)?[a-f0-9]{16}/[0-9]+-[^/]+-[a-f0-9]+\.md$`)
 
-func personalSourceAllowed(source *os.File, info os.FileInfo) bool {
+func personalPathAllowed(path string) bool {
+	if strings.HasPrefix(path, "我的东西/") && !strings.HasPrefix(path, "我的东西/想给主人看的东西/") || workbookPage.MatchString(path) {
+		return false
+	}
+	for part := range strings.SplitSeq(path, "/") {
+		if strings.HasPrefix(part, ".") {
+			return false
+		}
+		switch strings.ToLower(part) {
+		case "credentials", "credentials.json", "auth.json", "secrets.json", "token.json", "id_rsa", "id_ed25519":
+			return false
+		}
+		switch strings.ToLower(filepath.Ext(part)) {
+		case ".env", ".pem", ".key", ".p12", ".pfx", ".db", ".sqlite", ".sqlite3":
+			return false
+		}
+	}
+	return true
+}
+
+func personalSourceAllowed(source *os.File, info os.FileInfo, expected string) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || stat.Nlink != 1 {
 		return false
 	}
 	path, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", source.Fd()))
-	if err != nil || !filepath.IsAbs(path) || strings.HasSuffix(path, " (deleted)") || workbookPage.MatchString(path) {
-		return false
-	}
-	for {
-		_, rest, found := strings.Cut(path, "/我的东西/")
-		if !found {
-			return true
-		}
-		if !strings.HasPrefix(rest, "想给主人看的东西/") {
-			return false
-		}
-		path = rest
-	}
+	return err == nil && path == expected && !strings.HasSuffix(path, " (deleted)")
 }
 
 func snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption string, personal bool) (result File, err error) {
@@ -386,6 +394,9 @@ func snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption str
 	if err != nil {
 		return File{}, errors.New("cannot resolve workspace")
 	}
+	if personal && strings.Contains("/"+path+"/", "/../") {
+		return File{}, errors.New("attachment must be inside the workspace")
+	}
 	if filepath.IsAbs(path) {
 		path, err = filepath.Rel(workspace, path)
 		if err != nil {
@@ -394,6 +405,14 @@ func snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption str
 	}
 	if !filepath.IsLocal(path) {
 		return File{}, errors.New("attachment must be inside the workspace")
+	}
+	var expected string
+	if personal {
+		path = filepath.Clean(path)
+		if !personalPathAllowed(path) {
+			return File{}, errors.New("不能发送私人原件、凭据或数据库.")
+		}
+		expected = filepath.Join(workspace, path)
 	}
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
@@ -415,7 +434,7 @@ func snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption str
 	if err != nil || !info.Mode().IsRegular() {
 		return File{}, errors.New("attachment must be a regular file")
 	}
-	if personal && !personalSourceAllowed(source, info) {
+	if personal && !personalSourceAllowed(source, info, expected) {
 		return File{}, errors.New("不能发送私人记录或无法核实来源的文件.")
 	}
 	if info.Size() > limit {
@@ -455,7 +474,7 @@ func snapshot(ctx context.Context, workspace, spoolRoot, path, kind, caption str
 	}
 	finalInfo, statErr := source.Stat()
 	if statErr != nil || !finalInfo.Mode().IsRegular() || finalInfo.Size() != info.Size() || !finalInfo.ModTime().Equal(info.ModTime()) || n != info.Size() ||
-		personal && !personalSourceAllowed(source, finalInfo) {
+		personal && !personalSourceAllowed(source, finalInfo, expected) {
 		return File{}, errors.New("attachment changed during snapshot")
 	}
 	if kind == "photo" {

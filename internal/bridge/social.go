@@ -26,9 +26,6 @@ func (w *worker) telegramTools() []map[string]any {
 		return telegramSendTools
 	}
 	actions := []string{"react", "find", "reply"}
-	if w.key.thread == 0 && w.b.cfg.ActivityCommand != "" && w.b.cfg.PanelURL != "" {
-		actions = append(actions, "studio")
-	}
 	if w.b.cfg.SpeechCommand != "" {
 		actions = append(actions, "voice")
 	}
@@ -57,10 +54,6 @@ func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
 	switch r.Action {
 	case "album", "video_note":
 		return b.personalMediaProblem(r)
-	case "studio":
-		if b.cfg.ActivityCommand == "" || b.cfg.PanelURL == "" || !studioReference.MatchString(r.Value) {
-			return b.local("Use an available studio work and version.", "请使用可用作品的 slug:版本号.")
-		}
 	case "find":
 		switch r.Kind {
 		case "", "text", "image", "file", "sticker":
@@ -118,8 +111,6 @@ func (b *Bridge) stickerList() string {
 
 func (b *Bridge) sendSocial(ctx context.Context, key target, messageID int64, r socialRequest) error {
 	switch r.Action {
-	case "studio":
-		return b.sendStudio(ctx, key, r.Value)
 	case "voice":
 		file, err := os.CreateTemp("", "telegram-voice-*.ogg")
 		if err != nil {
@@ -183,7 +174,7 @@ func parseSocial(raw json.RawMessage) (socialRequest, bool) {
 // hostSend has already checked the active turn, batch order and request limit.
 func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 	r, ok := parseSocial(event.Arguments)
-	if !ok || !w.personal() || w.owner != w.key.chat || r.Action == "studio" && w.key.thread != 0 {
+	if !ok || !w.personal() || w.owner != w.key.chat {
 		w.sendHostResult(client, event.ID, w.b.local("Invalid personal reply request.", "无效的私聊操作."), true)
 		return
 	}

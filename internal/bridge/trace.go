@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -19,14 +18,16 @@ const traceLimit = 8
 // Owned by the turn actor. Keep display projections only, never RPC frames,
 // command lines, tool results, assignments, or assistant message history.
 type personalTrace struct {
-	running, recent      []traceCall
-	children             []traceChild
-	delegations          []traceChild
-	finished, failed     int
-	retries, compactions int
-	publicSummary        string
-	usage                traceUsage
-	log                  *timelineLog
+	running, recent          []traceCall
+	children                 []traceChild
+	delegations              []traceChild
+	finished, failed, social int
+	retries, compactions     int
+	publicSummary            string
+	closedTodo               todoProgress
+	childrenOmitted          bool
+	usage                    traceUsage
+	log                      *timelineLog
 }
 
 type traceCall struct {
@@ -38,64 +39,24 @@ type traceCall struct {
 
 func (w *worker) traceActive() bool {
 	t := &w.progress.Trace
-	return len(t.running) != 0 || t.finished != 0 || t.retries != 0 || t.compactions != 0 || w.progress.Todo.total != 0 && w.showTodoProgress()
+	for _, call := range t.running {
+		if call.name != socialTool {
+			return true
+		}
+	}
+	return t.finished > t.social || t.failed != 0 || t.retries != 0 || t.compactions != 0 || (w.progress.Todo.total != 0 || t.closedTodo.total != 0) && w.showTodoProgress()
 }
 
-// Read only display-safe argument fields. Native OMP lifts i to intent on
-// some calls; host calls can carry the original arguments separately.
-func (b *Bridge) traceIntent(name string, raw []byte) string {
-	type args struct{ I, Path string }
-	var event struct {
-		Intent          string
-		Args, Arguments args
+func (t *personalTrace) waiting() bool {
+	return len(t.running) == 1 && t.running[0].name == "wait"
+}
+
+func (w *worker) traceSummary(text string) {
+	if text == "" || unsafeTraceText.MatchString(text) {
+		return
 	}
-	if json.Unmarshal(raw, &event) == nil {
-		for _, text := range [...]string{event.Args.I, event.Arguments.I, event.Intent} {
-			if intent := menuText(text, 88); intent != "" {
-				return intent
-			}
-		}
-	}
-	switch name {
-	case "read", "write", "edit":
-		verb := b.local("Reading", "阅读")
-		if name == "edit" {
-			verb = b.local("Editing", "修改")
-		} else if name == "write" {
-			verb = b.local("Writing", "写入")
-		}
-		path := event.Args.Path
-		if path != "" && !strings.Contains(path, "://") && !strings.ContainsAny(path, "?#\r\n") {
-			file, _, _ := strings.Cut(filepath.Base(path), ":")
-			if file != "" && file != "." && file != ".." && file != "/" {
-				return verb + " " + menuText(file, 48)
-			}
-		}
-		return verb + b.local(" a file", "文件")
-	case "grep", "find", "glob":
-		return b.local("Searching files", "搜索文件")
-	case "web_search":
-		return b.local("Searching the web", "搜索网页")
-	case "bash":
-		return b.local("Running a command", "执行命令")
-	case "eval":
-		return b.local("Running code", "运行代码")
-	case "task":
-		return b.local("Delegating work", "分派子任务")
-	case "wait":
-		return b.local("Waiting for results", "等待结果")
-	case "todo":
-		return b.local("Updating the checklist", "更新任务清单")
-	case "recall":
-		return b.local("Recalling a memory", "回忆之前的约定")
-	case "retain":
-		return b.local("Saving a memory", "记下一件事")
-	case "agenda":
-		return b.local("Checking the agenda", "处理日程")
-	case "watchers":
-		return b.local("Managing background checks", "管理后台巡检")
-	}
-	return b.local("Using ", "使用 ") + name
+	t := &w.progress.Trace
+	t.publicSummary = strings.Clone(telegram.TailForTelegram(text, min(500, w.thinkingPreviewLimit())))
 }
 
 func (w *worker) traceEvent(e rpcEvent, raw []byte) {
@@ -109,7 +70,7 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 			return
 		}
 		if summary := w.progress.Thinking.summary; summary != "" {
-			t.publicSummary = summary
+			w.traceSummary(summary)
 		} else if e.AssistantMessageEvent.ContentIndex != nil && strings.HasPrefix(e.AssistantMessageEvent.Type, "thinking_") {
 			snapshot := e.Message
 			if len(snapshot) == 0 {
@@ -125,7 +86,7 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 				return
 			}
 			if summary := visibleThinkingSummary(snapshot, e.AssistantMessageEvent.ContentIndex, w.thinkingPreviewLimit()); summary != "" {
-				t.publicSummary = summary
+				w.traceSummary(summary)
 			}
 		}
 	case "auto_compaction_start":
@@ -141,7 +102,7 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 		if e.ToolCallID == "" || e.ToolName == "" {
 			return
 		}
-		name := menuText(e.ToolName, 32)
+		name := traceToolName(e.ToolName)
 		intent := w.b.traceIntent(name, raw)
 		for i := range t.running {
 			if t.running[i].id == e.ToolCallID {
@@ -149,8 +110,8 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 				return
 			}
 		}
-		if t.log != nil && name == "task" && e.Type == "tool_execution_start" {
-			t.log.rememberParent(e.ToolCallID)
+		if name == "task" && e.Type == "tool_execution_start" {
+			w.timelineLog().rememberParent(e.ToolCallID)
 		}
 		if len(t.running) < traceLimit && e.Type == "tool_execution_start" {
 			t.running = append(t.running, traceCall{id: e.ToolCallID, name: name, intent: intent, started: time.Now()})
@@ -181,7 +142,8 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 			if !ok {
 				return
 			}
-			call = traceCall{id: tool.ID, name: menuText(tool.Name, 32), started: tool.StartedAt}
+			name := traceToolName(tool.Name)
+			call = traceCall{id: tool.ID, name: name, intent: w.b.traceIntent(name, nil), started: tool.StartedAt}
 		}
 		call.duration, call.failed = time.Since(call.started), e.IsError
 		if t.log != nil {
@@ -192,6 +154,9 @@ func (w *worker) traceEvent(e rpcEvent, raw []byte) {
 			t.log.add(timelineTool(call.name, status, call.duration))
 		}
 		t.finished++
+		if call.name == socialTool {
+			t.social++
+		}
 		if call.failed {
 			t.failed++
 		}
@@ -220,7 +185,7 @@ func (w *worker) traceAssistant(m message) {
 	for i := len(blocks) - 1; i >= 0; i-- {
 		block := &blocks[i]
 		if block.Type == "thinking" && (block.Summary || block.Titles) && strings.TrimSpace(block.Thinking) != "" {
-			t.publicSummary = strings.Clone(telegram.TailForTelegram(block.Thinking, min(500, w.thinkingPreviewLimit())))
+			w.traceSummary(block.Thinking)
 			if w.usesPanelDisplay() {
 				w.timelineLog().summary(t.publicSummary)
 			}
@@ -287,8 +252,23 @@ func (w *worker) traceUsageText(final bool) string {
 	return strings.Join(fields, " · ")
 }
 
-func traceTime(d time.Duration) string {
-	return fmt.Sprintf("%.1fs", d.Seconds())
+// Do not churn a draft every second just for the clock. Completed work gets
+// the measured whole seconds; live time advances in five-second steps.
+func traceDuration(d time.Duration, live bool) string {
+	if live {
+		d = d.Truncate(5 * time.Second)
+	}
+	if d < time.Second {
+		return ""
+	}
+	return " · " + d.Truncate(time.Second).String()
+}
+
+func (c *traceCall) description() string {
+	if c.name == "" {
+		return c.intent
+	}
+	return c.intent + " · " + c.name
 }
 
 func (w *worker) tracePhase(final bool) string {
@@ -302,12 +282,20 @@ func (w *worker) tracePhase(final bool) string {
 			return fmt.Sprintf(b.local("Tool calls: %d · Failed: %d", "工具调用 %d 次 · 失败 %d 次"), t.finished, t.failed)
 		}
 		return fmt.Sprintf(b.local("Completed tool calls: %d", "已完成 %d 项操作"), t.finished)
-	case w.progress.Retrying:
-		return w.tr(i18n.Msg.RetryingAutomatically)
 	case w.compacting:
 		return w.tr(i18n.Msg.CompactingContext)
+	case w.ask != nil || w.askSending != 0:
+		return b.local("Waiting for your reply", "等你回复")
+	case w.progress.Retrying:
+		return w.tr(i18n.Msg.RetryingAutomatically)
+	case w.awaitingContinuation:
+		return b.local("Waiting to resume", "等待继续处理")
+	case t.waiting():
+		return b.local("Waiting for results", "正在等待结果")
 	case len(t.running) != 0:
 		return t.running[len(t.running)-1].intent
+	case len(w.progress.ActiveTools) != 0:
+		return w.tr(i18n.Msg.RunningTools)
 	case w.displaySettings().Thinking && w.progress.Thinking.active:
 		return w.tr(i18n.Msg.ThinkingPhase)
 	case w.stream.Len() > 0:
@@ -318,26 +306,34 @@ func (w *worker) tracePhase(final bool) string {
 }
 
 func (w *worker) traceHeader(normalHeader string, final bool) string {
-	t, b := &w.progress.Trace, w.b
-	now := time.Now()
-	elapsed := now.Sub(w.progress.StartedAt)
+	return w.traceHeaderAt(normalHeader, final, time.Now())
+}
+
+func (w *worker) traceHeaderAt(normalHeader string, final bool, now time.Time) string {
 	display := w.displaySettings()
-	showSummary := display.Thinking && t.publicSummary != ""
 	if !display.Status {
 		normalHeader = ""
 	}
 	if final && !display.Details {
 		return normalHeader
 	}
-	if final && !w.traceActive() && !(showSummary && !w.progress.StartedAt.IsZero() && elapsed >= 5*time.Second) {
+	if final && !w.traceActive() && !(display.Thinking && w.progress.Trace.publicSummary != "" && !w.progress.StartedAt.IsZero() && now.Sub(w.progress.StartedAt) >= 5*time.Second) {
 		if w.usesPanelDisplay() {
 			return normalHeader
 		}
 		return ""
 	}
+	phase, details := w.traceText(now, final)
+	return telegram.RichHeader(phase, details, normalHeader)
+}
+
+func (w *worker) traceText(now time.Time, final bool) (string, string) {
+	t, b := &w.progress.Trace, w.b
+	display := w.displaySettings()
 	phase := w.tracePhase(final)
-	if !w.progress.StartedAt.IsZero() {
-		phase += " · " + traceTime(elapsed)
+	todo := w.progress.Todo
+	if final && todo.total == 0 {
+		todo = t.closedTodo
 	}
 	var details strings.Builder
 	remaining := 3000
@@ -355,60 +351,74 @@ func (w *worker) traceHeader(normalHeader string, final bool) string {
 		details.WriteString(text)
 		remaining -= units
 	}
-	add(w.traceUsageText(final))
+	// Put real counts in the collapsed line too: basic drafts display only
+	// this line, and an unfinished checklist is not a successful outcome.
+	if todo.total > 0 && w.showTodoProgress() {
+		phase += fmt.Sprintf(b.local(" · TODO %d/%d", " · 待办 %d/%d"), todo.closed-todo.abandoned, todo.total)
+		if todo.abandoned > 0 {
+			phase += fmt.Sprintf(b.local(", %d abandoned", ", %d 已放弃"), todo.abandoned)
+		}
+		if display.Todo {
+			for _, row := range todo.rows[:min(len(todo.rows), 5)] {
+				add(traceLabel(strings.Trim(row, "\n`"), 90))
+			}
+		}
+	}
+	if children := b.childProgress(t); children != "" {
+		phase += " · " + children
+	}
+	if !w.progress.StartedAt.IsZero() {
+		phase += traceDuration(now.Sub(w.progress.StartedAt), !final)
+	}
+	if !final {
+		for _, call := range t.running {
+			add("▶ " + call.description() + traceDuration(now.Sub(call.started), true))
+		}
+	}
 	if t.compactions > 0 {
-		add(fmt.Sprintf(b.local("Context compactions: %d", "上下文压缩 %d 次"), t.compactions))
+		add(fmt.Sprintf(b.local("Context compactions started: %d", "已开始压缩上下文 %d 次"), t.compactions))
 	}
 	if t.retries > 0 {
 		add(fmt.Sprintf(b.local("Automatic retries: %d", "自动重试 %d 次"), t.retries))
 	}
-	if w.progress.Todo.total > 0 && w.showTodoProgress() {
-		todo := w.progress.Todo
-		add(w.tr(i18n.Msg.TodoProgress, todo.closed, todo.total))
-		for _, row := range todo.rows[:min(len(todo.rows), 5)] {
-			add(menuText(strings.Trim(row, "\n`"), 90))
-		}
-	}
-	if showSummary {
-		add(w.tr(i18n.Msg.ThinkingSummary) + "\n" + telegram.TailForTelegram(t.publicSummary, min(500, w.thinkingPreviewLimit())))
-	}
-	for _, child := range t.delegations {
+	add(b.delegationProgress(t.delegations))
+	for _, child := range t.delegations[:min(len(t.delegations), traceLimit)] {
 		add(b.traceChildLine(child))
 	}
-	addChildren := func(parent string) {
+	// A detached child can finish well after the parent leaves recent calls.
+	// Show open work first, then terminal outcomes, with a shared row cap.
+	shown := 0
+	for _, terminal := range []bool{false, true} {
 		for _, child := range t.children {
-			if child.parent == parent {
+			if shown == traceLimit {
+				break
+			}
+			if terminalChild(child.status) == terminal {
 				add(b.traceChildLine(child))
+				shown++
 			}
 		}
 	}
-	// Detached work may outlive its parent's place in the recent call list.
-	for _, child := range t.children {
-		if !t.hasParent(child.parent) {
-			add(b.local("Subagent", "子任务") + b.traceChildLine(child))
-		}
-	}
-	if !final {
-		for _, call := range t.running {
-			add("▶ " + call.name + " · " + call.intent + " · " + traceTime(now.Sub(call.started)))
-			addChildren(call.id)
-		}
+	if display.Thinking && t.publicSummary != "" {
+		add(b.local("Thinking summary", "思考摘要") + "\n" + telegram.TailForTelegram(t.publicSummary, min(500, w.thinkingPreviewLimit())))
 	}
 	if t.finished > 0 {
-		add(fmt.Sprintf(b.local("Tool calls: %d · Failed: %d", "工具调用 %d 次 · 失败 %d 次"), t.finished, t.failed))
+		if !final {
+			add(fmt.Sprintf(b.local("Tool calls: %d · Failed: %d", "工具调用 %d 次 · 失败 %d 次"), t.finished, t.failed))
+		}
 		for i := len(t.recent) - 1; i >= 0; i-- {
 			call := t.recent[i]
 			mark := "✓ "
 			if call.failed {
 				mark = "× "
 			}
-			line := mark + call.name
-			if call.intent != "" {
-				line += " · " + call.intent
-			}
-			add(line + " · " + traceTime(call.duration))
-			addChildren(call.id)
+			add(mark + call.description() + traceDuration(call.duration, false))
 		}
 	}
-	return telegram.RichHeader(phase, details.String(), normalHeader)
+	add(w.traceUsageText(final))
+	if final && details.Len() == 0 && todo.total > 0 && w.showTodoProgress() {
+		// Even count-only receipts should fold with the normal status bar.
+		add(fmt.Sprintf(b.local("Still open: %d", "仍待处理: %d"), todo.total-todo.closed))
+	}
+	return phase, details.String()
 }

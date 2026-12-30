@@ -2,7 +2,9 @@ package bridge
 
 import (
 	"encoding/json"
-	"slices"
+	"fmt"
+	"math"
+	"strings"
 	"time"
 )
 
@@ -22,15 +24,8 @@ type childSnapshot struct {
 	Aborted                                   bool
 }
 
-func (t *personalTrace) hasParent(id string) bool {
-	for _, calls := range [][]traceCall{t.running, t.recent} {
-		for _, call := range calls {
-			if call.id == id {
-				return true
-			}
-		}
-	}
-	return false
+func terminalChild(status string) bool {
+	return status == "completed" || status == "failed" || status == "aborted"
 }
 
 func (t *personalTrace) childEvent(kind string, raw []byte) {
@@ -89,7 +84,7 @@ func (t *personalTrace) taskSnapshot(parent string, raw []byte) {
 }
 
 func (t *personalTrace) updateChild(parent string, s childSnapshot) {
-	if s.ID == "" || parent == "" {
+	if s.ID == "" || len(s.ID) > 160 || parent == "" || len(parent) > 256 {
 		return
 	}
 	switch s.Status {
@@ -99,9 +94,6 @@ func (t *personalTrace) updateChild(parent string, s childSnapshot) {
 	default:
 		return
 	}
-	if t.log != nil && t.log.hasParent(parent) {
-		t.log.child("child", parent, s.ID, s.Status, s.DurationMS)
-	}
 	var child *traceChild
 	for i := range t.children {
 		if t.children[i].parent == parent && t.children[i].id == s.ID {
@@ -110,27 +102,33 @@ func (t *personalTrace) updateChild(parent string, s childSnapshot) {
 		}
 	}
 	if child == nil {
-		if !t.hasParent(parent) {
+		if t.log == nil || !t.log.hasParent(parent) {
 			return
 		}
-		if len(t.children) == traceLimit {
-			t.children = slices.Delete(t.children, 0, 1)
+		// Keep the status ledger separate from the much smaller display
+		// window. Repeated full snapshots must not evict completed siblings.
+		if len(t.children) == timelineEventLimit {
+			t.childrenOmitted = true
+			return
 		}
 		t.children = append(t.children, traceChild{parent: parent, id: s.ID})
 		child = &t.children[len(t.children)-1]
 	}
 	// A delayed tool snapshot must not undo an observed terminal lifecycle.
-	if (child.status == "completed" || child.status == "failed" || child.status == "aborted") && (s.Status == "running" || s.Status == "pending") {
+	if terminalChild(child.status) && !terminalChild(s.Status) || child.status == "running" && s.Status == "pending" {
 		return
 	}
 	child.status = s.Status
-	if s.DurationMS > 0 {
-		child.duration = time.Duration(s.DurationMS) * time.Millisecond
+	if s.DurationMS > 0 && s.DurationMS <= math.MaxInt64/int64(time.Millisecond) {
+		child.duration = max(child.duration, time.Duration(s.DurationMS)*time.Millisecond)
 	}
 	if s.CurrentToolIntent != "" {
-		child.intent = menuText(s.CurrentToolIntent, 64)
+		child.intent = traceLabel(s.CurrentToolIntent, 64)
 	} else if s.LastIntent != "" {
-		child.intent = menuText(s.LastIntent, 64)
+		child.intent = traceLabel(s.LastIntent, 64)
+	}
+	if t.log != nil {
+		t.log.child("child", parent, s.ID, s.Status, child.duration.Milliseconds())
 	}
 }
 
@@ -153,11 +151,61 @@ func (t *personalTrace) delegationSnapshot(raw []byte) {
 			if t.log != nil {
 				t.log.child("dot", "", d.ID, d.Status, 0)
 			}
-			if len(t.delegations) < traceLimit {
-				t.delegations = append(t.delegations, traceChild{id: menuText(d.ID, 32), status: d.Status})
-			}
+			t.delegations = append(t.delegations, traceChild{id: traceChildName(d.ID), status: d.Status})
 		}
 	}
+}
+
+func traceChildName(id string) string {
+	if !timelineName.MatchString(id) || unsafeTraceText.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
+func (b *Bridge) delegationProgress(tasks []traceChild) string {
+	if len(tasks) == 0 {
+		return ""
+	}
+	var closed, review int
+	for _, task := range tasks {
+		switch task.status {
+		case "closed":
+			closed++
+		case "review":
+			review++
+		}
+	}
+	return fmt.Sprintf(b.local("Delegated: %d closed, %d awaiting review, %d awaiting reply", "协作: %d 已结案, %d 待验收, %d 等待回复"), closed, review, len(tasks)-closed-review)
+}
+
+func (b *Bridge) childProgress(t *personalTrace) string {
+	if len(t.children) == 0 {
+		return ""
+	}
+	var done, failed, stopped int
+	for _, child := range t.children {
+		switch child.status {
+		case "completed":
+			done++
+		case "failed":
+			failed++
+		case "aborted":
+			stopped++
+		}
+	}
+	var line strings.Builder
+	fmt.Fprintf(&line, b.local("Subtasks %d/%d completed", "子任务已完成 %d/%d"), done, len(t.children))
+	if failed > 0 {
+		fmt.Fprintf(&line, b.local(", %d failed", ", %d 失败"), failed)
+	}
+	if stopped > 0 {
+		fmt.Fprintf(&line, b.local(", %d stopped", ", %d 已停止"), stopped)
+	}
+	if t.childrenOmitted {
+		line.WriteString(b.local(" (partial)", " (部分)"))
+	}
+	return line.String()
 }
 
 func (b *Bridge) traceChildLine(child traceChild) string {
@@ -180,12 +228,13 @@ func (b *Bridge) traceChildLine(child traceChild) string {
 	case "aborted":
 		phase = b.local("Stopped", "已停止")
 	}
-	line := "  ↳ " + menuText(child.id, 40) + " · " + phase
+	name := traceChildName(child.id)
+	if name == "" {
+		name = b.local("Task", "任务")
+	}
+	line := "  ↳ " + name + " · " + phase
 	if child.intent != "" {
 		line += " · " + child.intent
 	}
-	if child.duration > 0 {
-		line += " · " + traceTime(child.duration)
-	}
-	return line
+	return line + traceDuration(child.duration, false)
 }

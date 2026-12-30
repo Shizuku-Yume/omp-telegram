@@ -35,6 +35,7 @@ type panelCall struct {
 type panelReply struct {
 	Data  any    `json:"data,omitempty"`
 	Error string `json:"error,omitempty"`
+	Code  string `json:"code,omitempty"`
 }
 
 func (p *panelCall) respond(v panelReply) {
@@ -152,6 +153,11 @@ func (s *panelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(400, "操作无效，请刷新面板。")
 		return
 	}
+	if !s.b.maintenance.TryRLock() {
+		reject(503, "服务维护中，请稍后刷新。")
+		return
+	}
+	defer s.b.maintenance.RUnlock()
 	if p.mutation() && !s.claim(p.RequestID, now) {
 		reject(409, "请勿重复提交，刷新后查看结果。")
 		return
@@ -179,6 +185,9 @@ func (s *panelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	select {
 	case reply := <-p.reply:
+		if p.Action == "dashboard" && reply.Error == "" {
+			s.b.dashboardExtras(ctx, reply.Data.(map[string]any))
+		}
 		if reply.Error != "" {
 			write(409, reply)
 		} else {
@@ -193,7 +202,7 @@ func (s *panelAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *panelCall) valid() bool {
 	switch p.Action {
-	case "home", "models", "sessions", "queue", "new", "stop", "activity", "model_result", "context", "compact", "handoff", "inherit", "calendar_summary", "recent_activity":
+	case "home", "dashboard", "models", "sessions", "queue", "new", "stop", "activity", "model_result", "context", "compact", "handoff", "inherit", "calendar_summary", "recent_activity":
 		return p.Value == ""
 	case "status":
 		return p.Value == "" || p.Value == "detail"

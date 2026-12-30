@@ -65,6 +65,8 @@ func (b *Bridge) recordPersonalDelivery(o store.Output, m telegram.Message) {
 			return
 		}
 		kind = "assistant_text"
+	case "link":
+		kind = "assistant_text"
 	case "photo":
 		kind = "assistant_image"
 	case "document", "video":
@@ -80,8 +82,13 @@ func (b *Bridge) recordDirectReference(key target, m telegram.Message, kind stri
 }
 
 func (b *Bridge) recordReference(key target, m telegram.Message, kind string, inbox, outbox int64, merged bool) {
-	if !b.personalChat(key.chat, key.thread) || m.MessageID <= 0 || m.HasProtectedContent ||
-		m.Chat.ID != key.chat || m.Chat.Type != "private" || m.MessageThreadID != key.thread {
+	if !b.personalChat(key.chat, key.thread) || m.MessageID <= 0 || m.Chat.ID != key.chat || m.Chat.Type != "private" || m.MessageThreadID != key.thread {
+		return
+	}
+	if inbox == 0 {
+		b.recordSignal(store.ReplyDelivered)
+	}
+	if m.HasProtectedContent {
 		return
 	}
 	created := m.Date

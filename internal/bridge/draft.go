@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"strings"
 	"time"
 
 	"omp-telegram/internal/omp"
@@ -83,12 +84,9 @@ func (w *worker) flushDraft(now time.Time) {
 	}
 	text := telegram.TailForTelegram(w.stream.String(), maxPreviewUnits)
 	header := ""
-	showSummary := w.progress.Thinking.summary != ""
-	if w.usesPanelDisplay() {
-		showSummary = w.b.panelDisplay().Thinking && w.progress.Trace.publicSummary != ""
-	}
-	if active || showSummary || w.compacting || w.progress.Retrying {
-		header = w.traceHeader(w.progressNativeStatus(), false)
+	showSummary := w.displaySettings().Thinking && w.progress.Trace.publicSummary != ""
+	if active || showSummary || w.compacting || w.progress.Retrying || w.awaitingContinuation || elapsed >= 10*time.Second && text == "" {
+		header = w.traceHeaderAt(w.progressNativeStatus(), false, now)
 	}
 	// Refresh an unchanged snapshot before Telegram expires it at 30 seconds.
 	snapshot := header + "\x00" + text
@@ -117,6 +115,28 @@ func (w *worker) flushDraft(now time.Time) {
 		case <-w.ctx.Done():
 		}
 	}()
+}
+
+// A server without drafts gets the same safe projection, not the generic
+// verbose tool log. Keep assistant output outside the literal activity block.
+func (w *worker) personalFallbackProgress(now time.Time) string {
+	phase, details := w.traceText(now, false)
+	var out strings.Builder
+	out.WriteString(askLiteral(phase, 900))
+	if details != "" {
+		out.WriteString(literalBlock(clipUTF16(details, 1000)))
+	}
+	if w.displaySettings().Status {
+		if status := w.progressNativeStatus(); status != "" && utf16Length(status)+utf16Length(out.String()) < maxProgressUnits {
+			out.WriteByte('\n')
+			out.WriteString(status)
+		}
+	}
+	if available := min(maxPreviewUnits, maxProgressUnits-utf16Length(out.String())-2); available > 0 && w.stream.Len() != 0 {
+		out.WriteString("\n\n")
+		out.WriteString(telegram.TailForTelegram(w.stream.String(), available))
+	}
+	return out.String()
 }
 
 func (w *worker) draftFinished(result previewResult) {

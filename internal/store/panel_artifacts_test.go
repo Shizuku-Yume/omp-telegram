@@ -23,7 +23,7 @@ INSERT INTO outbox(chat,thread,text,state,kind,name,message_id) VALUES
 	requireStoreOK(t, s.Close())
 	s = openTestStore(t, dir)
 	ctx := t.Context()
-	items, err := s.PanelArtifacts(ctx, 1, 7, 8, math.MaxInt64, "", "", 10)
+	items, err := s.PanelArtifacts(ctx, 1, 7, 8, math.MaxInt64, "", "", "", 10)
 	requireStoreOK(t, err)
 	if len(items) != 2 || items[0].Name != "100%_report.PDF" || items[1].Name != "snapshot.jpg" {
 		t.Fatalf("unexpected legacy references: %+v", items)
@@ -33,18 +33,18 @@ INSERT INTO outbox(chat,thread,text,state,kind,name,message_id) VALUES
 			t.Fatal("legacy rows cannot authorize a copy")
 		}
 	}
-	matches, err := s.PanelArtifacts(ctx, 1, 7, 8, math.MaxInt64, "document", "%_REPORT", 10)
+	matches, err := s.PanelArtifacts(ctx, 1, 7, 8, math.MaxInt64, "", "document", "%_REPORT", 10)
 	requireStoreOK(t, err)
 	if len(matches) != 1 || matches[0].ID != items[0].ID {
 		t.Fatal("literal filename search did not find the document")
 	}
-	older, err := s.PanelArtifacts(ctx, 1, 7, 8, items[0].ID, "", "", 10)
+	older, err := s.PanelArtifacts(ctx, 1, 7, 8, items[0].ID, "", "", "", 10)
 	requireStoreOK(t, err)
 	if len(older) != 1 || older[0].ID != items[1].ID {
 		t.Fatal("cursor repeated or skipped a reference")
 	}
 	requireStoreOK(t, s.Save(Binding{Bot: 2, Chat: 7, Thread: 8, Generation: 1}))
-	items, err = s.PanelArtifacts(ctx, 1, 7, 8, math.MaxInt64, "", "", 10)
+	items, err = s.PanelArtifacts(ctx, 1, 7, 8, math.MaxInt64, "", "", "", 10)
 	requireStoreOK(t, err)
 	if len(items) != 0 {
 		t.Fatal("legacy references exposed with ambiguous bot identity")

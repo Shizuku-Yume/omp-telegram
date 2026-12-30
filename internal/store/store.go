@@ -888,6 +888,16 @@ func (s *Store) CheckBot(id int64) error {
 	return e
 }
 func (s *Store) Accept(id int64, raw []byte) error {
+	return s.acceptInput(id, raw, -1)
+}
+
+// AcceptContact advances the private contact clock in the same commit as the
+// inbox offset. A repeated update cannot be mistaken for new owner activity.
+func (s *Store) AcceptContact(id int64, raw []byte, thread int64) error {
+	return s.acceptInput(id, raw, thread)
+}
+
+func (s *Store) acceptInput(id int64, raw []byte, thread int64) error {
 	if id < 0 {
 		return errors.New("negative Telegram update ID")
 	}
@@ -896,9 +906,28 @@ func (s *Store) Accept(id int64, raw []byte) error {
 		return e
 	}
 	defer tx.Rollback()
-	now := time.Now().Unix()
-	if _, e = tx.Exec("INSERT INTO inbox(id,raw,state,created_at,updated_at) VALUES(?,?, 'pending',?,?) ON CONFLICT(id) DO NOTHING", id, raw, now, now); e != nil {
+	at := time.Now()
+	now := at.Unix()
+	result, e := tx.Exec("INSERT INTO inbox(id,raw,state,created_at,updated_at) VALUES(?,?, 'pending',?,?) ON CONFLICT(id) DO NOTHING", id, raw, now, now)
+	if e != nil {
 		return e
+	}
+	if thread >= 0 {
+		changed, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if changed == 1 {
+			if _, e = tx.Exec(`INSERT INTO meta(key,value) VALUES('contact_owner_ms',?),('contact_revision',1)
+			 ON CONFLICT(key) DO UPDATE SET value=CASE excluded.key WHEN 'contact_revision' THEN value+1 ELSE max(value,excluded.value) END`, at.UnixMilli()); e != nil {
+				return e
+			}
+			if thread == 0 {
+				if _, e = tx.Exec(`INSERT INTO meta(key,value) VALUES('contact_main_ms',?) ON CONFLICT(key) DO UPDATE SET value=max(value,excluded.value)`, at.UnixMilli()); e != nil {
+					return e
+				}
+			}
+		}
 	}
 	if _, e = tx.Exec("INSERT INTO meta VALUES('offset',?) ON CONFLICT(key) DO UPDATE SET value=MAX(value,excluded.value)", id+1); e != nil {
 		return e

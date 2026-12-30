@@ -2,7 +2,8 @@
   'use strict';
   const groups = {today:'今天', tomorrow:'明天', future:'以后', completed:'已完成'};
   const repeats = {none:'不重复', daily:'每天', weekly:'每周', monthly:'每月'};
-  const statuses = {planned:'待提醒', due:'已到时间', sent:'已送达', processed:'已处理，待确认', retry:'等待重试', done:'已完成', cancel:'已取消'};
+  const statuses = {planned:'待提醒', due:'已到时间', sent:'已送达', processed:'已处理，待确认', retry:'未发出，等待重试',
+    unknown:'送达未确认', rejected:'被拒收，已停止重试', checked:'核对消息已送达，原提醒送达未确认', missed:'未发出', done:'已完成', cancel:'已取消'};
   const style = el('style', '');
   style.textContent = `
     .cal-grid {display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center;padding:0 6px 8px}
@@ -117,14 +118,20 @@
 
   function entry(data, item) {
     const history = data.group === 'completed', recurring = item.repeat !== 'none';
-    const status = statuses[item.status] + (item.delivered && item.status !== 'sent' ? ' · 已送达' : '');
+    const status = statuses[item.status] + (item.delivered && !['sent','checked'].includes(item.status) ? ' · 已送达' : '');
     let detail = (item.kind === 'due' ? '截止' : '提醒') + ' · ' + repeats[item.repeat] + ' · ' + status;
     if (item.retryAt) detail += ' · ' + item.retryAt;
+    if (item.checkAt) detail += ' · ' + item.checkAt + ' 将发一次核对消息';
     const box = card(el('div', 'row', copy(whenLabel(item.when), detail)), text(item.text));
     box.className = 'cal-entry';
     if (history && !item.actionable) return box;
     const actions = el('div', 'actions');
     if (!history) actions.append(button('', () => edit(data, item), '修改'));
+    if (!history && ['unknown','rejected'].includes(item.status)) {
+      box.append(note(item.status === 'unknown' ? '可能已经收到。已处理可点完成；确认需要时再重发。' : '请先检查机器人权限或修改提醒。'));
+      actions.append(button('', () => confirmAction('重新发送这次提醒？', '原消息可能已送达，重发可能重复。', '确认重发',
+        () => mutate('later', {id:item.id, resend:true})), '重新发送'));
+    }
     const done = recurring ? '完成这次' : '完成';
     const cancel = recurring ? '取消重复提醒' : '取消提醒';
     actions.append(button('', () => edit(data, item, true), '推迟'),

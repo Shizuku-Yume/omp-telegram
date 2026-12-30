@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -15,32 +16,43 @@ func ensureArtifactSchema(tx *sql.Tx) error {
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='artifact_bot')").Scan(&exists); err != nil {
 		return err
 	}
+	if !exists {
+		// Legacy exports were always captionless documents. Keep only unambiguous
+		// tool sends as metadata (0); never infer a Telegram message ID for them.
+		if _, err := tx.Exec(`ALTER TABLE outbox ADD COLUMN artifact_bot INTEGER;
+UPDATE outbox SET artifact_bot=0 WHERE state='done' AND
+ (kind IN ('photo','video') OR (kind='document' AND text<>''));
+CREATE INDEX idx_outbox_artifacts ON outbox(chat,thread,id) WHERE state='done' AND artifact_bot IS NOT NULL;`); err != nil {
+			return err
+		}
+	}
+	// inbox_id controls reply routing and progress cleanup. Artifact delivery
+	// can outlive completion and must never participate in either protocol.
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('outbox') WHERE name='artifact_task')").Scan(&exists); err != nil {
+		return err
+	}
 	if exists {
 		return nil
 	}
-	// Legacy exports were always captionless documents. Keep only unambiguous
-	// tool sends as metadata (0); never infer a Telegram message ID for them.
-	_, err := tx.Exec(`ALTER TABLE outbox ADD COLUMN artifact_bot INTEGER;
-UPDATE outbox SET artifact_bot=0 WHERE state='done' AND
- (kind IN ('photo','video') OR (kind='document' AND text<>''));
-CREATE INDEX idx_outbox_artifacts ON outbox(chat,thread,id) WHERE state='done' AND artifact_bot IS NOT NULL;`)
+	_, err := tx.Exec(`ALTER TABLE outbox ADD COLUMN artifact_task TEXT;
+CREATE INDEX idx_outbox_artifact_task ON outbox(chat,thread,artifact_task,id) WHERE artifact_task IS NOT NULL;`)
 	return err
 }
 
-func (s *Store) EnqueueArtifact(chat, thread int64, kind, path, name, caption string) error {
-	if kind != "photo" && kind != "document" && kind != "video" {
+func (s *Store) EnqueueArtifact(chat, thread int64, task, kind, path, name, caption string) error {
+	if kind != "photo" && kind != "document" && kind != "video" && kind != "link" {
 		return fmt.Errorf("unsupported attachment kind %q", kind)
 	}
 	now := time.Now().Unix()
-	_, err := s.DB.Exec(`INSERT INTO outbox(chat,thread,text,state,kind,path,name,created_at,updated_at,next_attempt_at,artifact_bot)
-VALUES(?,?,?,'pending',?,?,?,?,?,?,-1)`, chat, thread, caption, kind, path, name, now, now, now)
+	_, err := s.DB.Exec(`INSERT INTO outbox(chat,thread,text,state,kind,path,name,created_at,updated_at,next_attempt_at,artifact_bot,artifact_task)
+VALUES(?,?,?,'pending',?,?,?,?,?,?,-1,?)`, chat, thread, caption, kind, path, name, now, now, now, task)
 	return err
 }
 
 func (s *Store) MarkAttachmentDelivered(id, bot, messageID int64) error {
 	result, err := s.DB.Exec(`UPDATE outbox SET state='done',message_id=?,next_attempt_at=0,updated_at=?,
 artifact_bot=CASE WHEN artifact_bot=-1 AND ?>0 THEN ? END
-WHERE id=? AND state='sending' AND kind IN ('photo','document','video')`, messageID, time.Now().Unix(), bot, bot, id)
+WHERE id=? AND state='sending' AND kind IN ('photo','document','video','link')`, messageID, time.Now().Unix(), bot, bot, id)
 	if err != nil {
 		return err
 	}
@@ -60,18 +72,29 @@ type PanelArtifact struct {
 	Kind      string `json:"kind"`
 	Delivered int64  `json:"delivered"`
 	CanResend bool   `json:"canResend"`
+	Task      string `json:"task,omitempty"`
 }
 
 // Legacy rows lack a bot ID. Only show their names in a topic with an
 // unambiguous current owner binding, never as copyable messages.
-func (s *Store) PanelArtifacts(ctx context.Context, bot, chat, thread, before int64, kind, search string, limit int) ([]PanelArtifact, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,name,kind,updated_at,artifact_bot>0 AND message_id>0
+func (s *Store) PanelArtifacts(ctx context.Context, bot, chat, thread, before int64, task, kind, search string, limit int) ([]PanelArtifact, error) {
+	const query = `SELECT id,name,kind,updated_at,artifact_bot>0,coalesce(artifact_task,'')
 FROM outbox WHERE chat=? AND thread=? AND state='done' AND artifact_bot IS NOT NULL
-AND (artifact_bot=? OR (artifact_bot=0 AND EXISTS (SELECT 1 FROM bindings WHERE bot=? AND chat=? AND thread=?)
- AND NOT EXISTS (SELECT 1 FROM bindings WHERE bot<>? AND chat=? AND thread=?)))
-AND kind IN ('photo','document','video') AND id<? AND (?='' OR kind=?)
-AND (?='' OR instr(lower(name),lower(?))>0) ORDER BY id DESC LIMIT ?`,
-		chat, thread, bot, bot, chat, thread, bot, chat, thread, before, kind, kind, search, search, limit)
+AND kind IN ('photo','document','video','link') AND id<? AND (?='' OR kind=?)
+AND (?='' OR instr(lower(name),lower(?))>0) AND `
+	const confirmed = `artifact_bot=? AND artifact_bot>0 AND message_id>0`
+	const order = ` ORDER BY id DESC LIMIT ?`
+	var rows *sql.Rows
+	var err error
+	if task != "" {
+		rows, err = s.DB.QueryContext(ctx, query+confirmed+` AND artifact_task=?`+order,
+			chat, thread, before, kind, kind, search, search, bot, task, limit)
+	} else {
+		rows, err = s.DB.QueryContext(ctx, query+`((`+confirmed+`) OR (artifact_bot=0 AND kind<>'link'
+ AND EXISTS (SELECT 1 FROM bindings WHERE bot=? AND chat=? AND thread=?)
+ AND NOT EXISTS (SELECT 1 FROM bindings WHERE bot<>? AND chat=? AND thread=?)))`+order,
+			chat, thread, before, kind, kind, search, search, bot, bot, chat, thread, bot, chat, thread, limit)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -79,7 +102,7 @@ AND (?='' OR instr(lower(name),lower(?))>0) ORDER BY id DESC LIMIT ?`,
 	items := []PanelArtifact{}
 	for rows.Next() {
 		var a PanelArtifact
-		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.Delivered, &a.CanResend); err != nil {
+		if err := rows.Scan(&a.ID, &a.Name, &a.Kind, &a.Delivered, &a.CanResend, &a.Task); err != nil {
 			return nil, err
 		}
 		items = append(items, a)
@@ -90,7 +113,34 @@ AND (?='' OR instr(lower(name),lower(?))>0) ORDER BY id DESC LIMIT ?`,
 func (s *Store) ArtifactMessage(ctx context.Context, bot, chat, thread, id int64) (int64, error) {
 	var message int64
 	err := s.DB.QueryRowContext(ctx, `SELECT message_id FROM outbox WHERE id=? AND artifact_bot=? AND artifact_bot>0
-AND chat=? AND thread=? AND state='done' AND kind IN ('photo','document','video') AND message_id>0`,
+AND chat=? AND thread=? AND state='done' AND kind IN ('photo','document','video','link') AND message_id>0`,
 		id, bot, chat, thread).Scan(&message)
 	return message, err
+}
+
+// Read receipts at display time, not when the task finishes: the outbox may
+// still be retrying part of a delivery, or retention may have pruned a row.
+func (s *Store) ArtifactCounts(ctx context.Context, b Binding, tasks []string) (map[string]int, error) {
+	keys, err := json.Marshal(tasks)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT artifact_task,count(*) FROM outbox
+WHERE chat=? AND thread=? AND artifact_bot=? AND artifact_bot>0 AND state='done' AND message_id>0
+AND kind IN ('photo','document','video','link') AND artifact_task IN (SELECT value FROM json_each(?))
+GROUP BY artifact_task`, b.Chat, b.Thread, b.Bot, string(keys))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[string]int, len(tasks))
+	for rows.Next() {
+		var task string
+		var count int
+		if err := rows.Scan(&task, &count); err != nil {
+			return nil, err
+		}
+		counts[task] = count
+	}
+	return counts, rows.Err()
 }

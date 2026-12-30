@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"omp-telegram/internal/omp"
+	"omp-telegram/internal/store"
 )
 
 type panelModelRole struct {
@@ -133,15 +134,25 @@ func modelFailureKind(m message) string {
 
 // Record identities and categories only; never retain diagnostics or output.
 func (w *worker) observePanelModel(e rpcEvent) {
-	if e.Type != "message_end" || !w.usesPanelDisplay() {
+	if e.Type != "message_end" || !w.personal() {
 		return
 	}
 	var m message
 	if json.Unmarshal(e.Message, &m) != nil || m.Role != "assistant" || m.StopReason == "aborted" {
 		return
 	}
-	id := panelModelID(omp.Model{Provider: m.Provider, ID: m.ModelID})
-	w.panelModelHistory.record(id, modelFailureKind(m), time.Now())
+	failure := modelFailureKind(m)
+	if w.key.thread == 0 && w.taskRunning() && m.ModelID != "" && m.Provider != "" {
+		if failure != "" {
+			w.b.recordSignal(store.ModelFailure)
+		} else if m.StopReason == "stop" || m.StopReason == "length" {
+			w.b.recordSignal(store.ModelSuccess)
+		}
+	}
+	if w.usesPanelDisplay() {
+		id := panelModelID(omp.Model{Provider: m.Provider, ID: m.ModelID})
+		w.panelModelHistory.record(id, failure, time.Now())
+	}
 }
 
 // Favorites are per topic, so all writes to a given file belong to one actor.

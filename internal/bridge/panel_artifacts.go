@@ -2,6 +2,9 @@ package bridge
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"strconv"
@@ -13,6 +16,55 @@ import (
 )
 
 const artifactPageSize = 20
+
+// Keep the Telegram update ID out of the panel. This is a grouping key, never
+// an authorization token: reads and copies must still match bot/chat/topic.
+func (w *worker) artifactTask() string {
+	if !w.taskActive() {
+		return ""
+	}
+	var input [16]byte
+	binary.BigEndian.PutUint64(input[:8], uint64(w.active))
+	binary.BigEndian.PutUint64(input[8:], uint64(w.progress.StartedAt.UnixNano()))
+	key := sha256.Sum256(input[:])
+	return hex.EncodeToString(key[:16])
+}
+
+func (b *Bridge) fillTimelineArtifacts(ctx context.Context, binding store.Binding, page *timelinePage) {
+	var tasks []string
+	for _, entry := range page.History {
+		if entry.ArtifactTask != "" {
+			tasks = append(tasks, entry.ArtifactTask)
+		}
+	}
+	if len(tasks) == 0 {
+		return
+	}
+	counts, err := b.db.ArtifactCounts(ctx, binding, tasks)
+	if err != nil {
+		page.Incomplete = true
+		return
+	}
+	for i := range page.History {
+		entry := &page.History[i]
+		entry.ArtifactCount = counts[entry.ArtifactTask]
+	}
+}
+
+func artifactDisplayName(item store.PanelArtifact) string {
+	if item.Kind == "link" {
+		if !artifactLinkName.MatchString(item.Name) {
+			return "HTTPS"
+		}
+		return item.Name
+	}
+	// Only a basename is expected. Don't turn a disguised URL or signed
+	// download into a preview, even for an old outbox row.
+	if strings.ContainsAny(item.Name, `/\:?#&=%@`) {
+		return "附件"
+	}
+	return media.SafeFilename(item.Name)
+}
 
 type artifactPage struct {
 	Items []store.PanelArtifact `json:"items"`
@@ -60,13 +112,18 @@ func (w *worker) panelArtifacts(p *panelCall) {
 		Kind   string `json:"kind"`
 		Search string `json:"search"`
 		Before string `json:"before"`
+		Task   string `json:"task"`
 	}
 	if (p.Value != "" && json.Unmarshal([]byte(p.Value), &filter) != nil) || len(filter.Search) > 640 {
 		p.fail("请检查搜索条件。")
 		return
 	}
+	if filter.Task != "" && (len(filter.Task) != 32 || strings.Trim(filter.Task, "0123456789abcdef") != "") {
+		p.fail("请重新选择任务。")
+		return
+	}
 	switch filter.Kind {
-	case "", "document", "photo", "video":
+	case "", "document", "photo", "video", "link":
 	default:
 		p.fail("请选择成果类型。")
 		return
@@ -83,7 +140,7 @@ func (w *worker) panelArtifacts(p *panelCall) {
 	w.background.Add(1)
 	go func() {
 		defer w.background.Done()
-		items, err := b.db.PanelArtifacts(p.ctx, bot, key.chat, key.thread, before, filter.Kind, strings.TrimSpace(filter.Search), artifactPageSize+1)
+		items, err := b.db.PanelArtifacts(p.ctx, bot, key.chat, key.thread, before, filter.Task, filter.Kind, strings.TrimSpace(filter.Search), artifactPageSize+1)
 		if err != nil {
 			p.fail("暂时无法读取成果。")
 			return
@@ -94,7 +151,7 @@ func (w *worker) panelArtifacts(p *panelCall) {
 			result.Next = strconv.FormatInt(items[artifactPageSize-1].ID, 10)
 		}
 		for i := range result.Items {
-			result.Items[i].Name = media.SafeFilename(result.Items[i].Name)
+			result.Items[i].Name = artifactDisplayName(result.Items[i])
 		}
 		p.ok(result)
 	}()

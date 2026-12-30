@@ -105,7 +105,9 @@ dialog .actions { padding: 0 }
 .meter { display:block; background:var(--line); border-radius:4px; height:4px; overflow:hidden }
 .meter span { display:block; height:100%; background:var(--fill); border-radius:4px; transition:width .2s }
 .task-line { min-width:0; flex:1; font-size:14px }
-#network { font-size:13px; color:var(--muted); padding:0 2px }
+#network { font-size:12px; font-variant-numeric:tabular-nums; color:var(--muted); max-width:43%; text-align:right }
+#network.offline { color:var(--danger) }
+.overview .topic small { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-size:12px }
 #network:empty { display:none }
 #attention { margin-top:10px }
 #attention .row { background:var(--tint); border-radius:14px; color:var(--accent); font-size:15px; min-height:48px; padding:10px 13px }
@@ -115,7 +117,7 @@ dialog .actions { padding: 0 }
 [data-page=home] .bar {min-height:42px}
 [data-page=home] header {padding-block:var(--top) 5px}
 [data-page=home] h1 {font-size:19px}
-@media(max-width:350px) { main {padding-inline:10px} .dashboard button {font-size:12px} .quick strong {font-size:14px} }
+@media(max-width:350px) { main {padding-inline:10px} .bar {gap:7px} h1 {font-size:18px} #network {max-width:98px} .dashboard button {font-size:12px} .quick strong {font-size:14px} }
 @media(prefers-reduced-motion:reduce) { * {transition:none!important; animation:none!important} }
 [hidden] { display: none !important }
 </style>
@@ -149,12 +151,15 @@ let app = window.Telegram?.WebApp || {initData:fragment.get('tgWebAppData')};
 window.panelPages = Object.create(null);
 const assets = {sessions:'sessions', context:'sessions', queue:'sessions', models:'models', thinking:'models', status:'models', reminders:'calendar', activity:'calendar', memory:'memory', timeline:'timeline', artifacts:'artifacts', ask:'ask', widget:'widget'};
 const loaded = new Map();
+let versions;
 function ensurePage(name) {
   const file = assets[name];
   if (!file || panelPages[name]) return Promise.resolve();
   if (!loaded.has(file)) loaded.set(file, new Promise((resolve,reject) => {
     const script=document.createElement('script');
-    script.src='./'+file+'.js';
+    const version=versions?.[file];
+    const base=/^[0-9a-f]{16}$/.test(version) ? `./versions/${version}/` : './';
+    script.src=base+file+'.js';
     script.onload=resolve;
     script.onerror=()=>{loaded.delete(file);reject(new PanelError('页面加载失败，请检查网络后刷新。'))};
     document.head.append(script);
@@ -162,7 +167,8 @@ function ensurePage(name) {
   return loaded.get(file);
 }
 const $ = selector => document.querySelector(selector);
-const content = $('#content'), notice = $('#notice'), back = $('#back'), refresh = $('#refresh');
+const screen = $('#content'), notice = $('#notice'), back = $('#back'), refresh = $('#refresh');
+let content = screen, stagedHome;
 const dialog = $('dialog');
 const titles = {home:'快捷面板', sessions:'会话管理', queue:'任务队列', models:'切换模型', thinking:'思考等级', status:'会话状态', display:'显示偏好', reminders:'我的日程', activity:'睦睦的近况', memory:'记忆', artifacts:'成果', timeline:'任务轨迹', context:'上下文', ask:'等待回答', widget:'提醒卡片'};
 const paths = {
@@ -241,54 +247,106 @@ function inform(message, error = false) {
   notice.className = error ? 'error' : '';
   notice.textContent = message;
 }
+const reads = new Map();
+let refreshTimer, revision=0, writing=false, calendar=null, calendarAt=0, statusAt=0;
+let homeAt=0, visibleAt=0, disconnected=navigator.onLine===false, restored=false;
+function network() {
+  const label=$('#network');
+  const time=visibleAt ? new Date(visibleAt).toTimeString().slice(0,8) : '';
+  label.className=disconnected ? 'offline' : '';
+  label.textContent=disconnected ? (time ? `离线 ${time.slice(0,5)} 更新` : '离线') : (time ? `${time} 更新` : '');
+}
+function invalidate() {
+  revision++;
+  clearTimeout(refreshTimer);
+  for (const read of reads.values()) read.controller.abort();
+  reads.clear();
+}
 function denied(message) {
-  content.replaceChildren();
+  invalidate();
+  clearLink();
+  if (dialog.open) dialog.close();
+  $('#confirm').onclick=null;
+  $('#question').textContent=$('dialog p').textContent=$('#scope').textContent=$('#network').textContent='';
+  home=stagedHome=calendar=null;
+  draft='';
+  content=screen;
+  screen.replaceChildren();
   back.hidden = refresh.hidden = $('#scope').hidden = true;
   app?.BackButton?.hide();
   $('h1').textContent = titles.home;
   inform(message + ' 请从 Telegram 私聊菜单重新打开面板.', true);
 }
-class PanelError extends Error {}
-async function api(action, value = '', change = false, thread = home?.thread ?? 0) {
+class PanelError extends Error {
+  constructor(message,status,code) {super(message);this.status=status;this.code=code}
+}
+function checkCurrent(id) {
+  if (id!==revision || refresh.hidden) throw new DOMException('Cancelled','AbortError');
+}
+function api(action, value = '', change = false, thread = home?.thread ?? 0) {
+  if (refresh.hidden) return Promise.reject(new PanelError(''));
   const body = {action, thread, generation:home?.generation ?? 0, value};
   if (change) body.requestId = crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint8Array(16)), n=>n.toString(16).padStart(2,'0')).join('');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 50000);
+  const key=JSON.stringify(body);
+  if (!change && reads.has(key)) return reads.get(key).promise;
+  const controller=new AbortController();
+  const promise=request(key,controller,revision,change).finally(()=>{
+    if (!change && reads.get(key)?.controller===controller) reads.delete(key);
+  });
+  if (!change) reads.set(key,{controller,promise});
+  return promise;
+}
+async function request(body,controller,id,change) {
+  const timer = setTimeout(() => controller.abort(), change ? 50000 : 15000);
   try {
     const response = await fetch('./api', {
       method:'POST', credentials:'omit', cache:'no-store', redirect:'error', signal:controller.signal,
-      headers:{'Authorization':'tma ' + app.initData, 'Content-Type':'application/json'},
-      body:JSON.stringify(body)
+      headers:{'Authorization':'tma ' + app.initData, 'Content-Type':'application/json'}, body
     });
-    if (response.ok) $('#network').textContent='';
+    checkCurrent(id);
     if (response.status === 401 || response.status === 403) {
       denied(response.status === 401 ? '登录已失效.' : '仅限所有者使用.');
       throw new PanelError('');
     }
     const result = await response.json();
-    if (result.error) throw new PanelError(result.error);
+    checkCurrent(id);
+    disconnected=false;
+    network();
+    if (result.error) throw new PanelError(result.error,response.status,result.code);
     if (!response.ok || !('data' in result)) throw new Error();
     return result.data;
   } catch (err) {
-    if (!(err instanceof PanelError)) $('#network').textContent='连接中断';
+    if (id===revision && !(err instanceof PanelError)) { disconnected=true; network(); }
     throw err;
   } finally { clearTimeout(timer); }
 }
+function unlock() {
+  pending=writing=screen.disabled=back.disabled=refresh.disabled=false;
+  $('main').setAttribute('aria-busy','false');
+}
 async function run(work, change = false) {
-  if (pending) return;
-  pending = content.disabled = back.disabled = refresh.disabled = true;
+  if (pending || refresh.hidden) return;
+  if (change && navigator.onLine===false) return inform('当前离线，未提交。请联网后刷新核对。',true);
+  invalidate();
+  const id=revision, origin=page;
+  pending=screen.disabled=refresh.disabled=true;
+  writing=back.disabled=change;
   $('main').setAttribute('aria-busy', 'true');
   inform(change ? '正在提交…' : '正在加载…');
   try {
     const message = await work();
+    checkCurrent(id);
+    if (origin===page && page!=='home' && page!=='display') {visibleAt=Date.now();network()}
     inform(message || '');
     if (change && app.isVersionAtLeast?.('6.1')) app.HapticFeedback?.notificationOccurred('success');
   } catch (error) {
-    if (!refresh.hidden) inform(error instanceof PanelError ? error.message : change ? '未能确认结果. 请刷新核对后再操作.' : '加载失败. 请检查网络并刷新.', true);
+    if (id===revision) inform(error instanceof PanelError ? error.message : change ? '未能确认结果. 请刷新核对后再操作.' : '加载失败. 请检查网络并刷新.', true);
   } finally {
-    pending = content.disabled = back.disabled = refresh.disabled = false;
-    $('main').setAttribute('aria-busy', 'false');
-    scheduleHome();
+    if (id===revision) {
+      unlock();
+      if (home) header();
+      scheduleHome();
+    }
   }
 }
 function confirmAction(title, detail, label, action, destructive = false) {
@@ -299,38 +357,91 @@ function confirmAction(title, detail, label, action, destructive = false) {
   $('#confirm').onclick = () => { dialog.close(); action(); };
   dialog.showModal();
 }
-let refreshTimer, revision=0, calendar=null, calendarAt=0, statusRead;
-const legacyReminders = async () => renderReminders(await api('reminders',reminderPage));
-async function load(target, thread = home?.thread ?? 0) {
-  clearTimeout(refreshTimer);
-  revision++;
-  if (target !== 'ask' && launch.has('ask')) {
-    launch.delete('ask'); launch.delete('page'); launch.delete('thread');
-    history.replaceState(null,'',location.pathname+location.hash);
+const topicKey='panel.topic';
+function savedThread() {
+  try {
+    const value=localStorage.getItem(topicKey);
+    if (value!==null && /^\d+$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
+  } catch { /* Some Telegram webviews disable storage. */ }
+  return 0;
+}
+function remember(thread) {
+  try {localStorage.setItem(topicKey,String(thread))} catch { /* Optional preference. */ }
+}
+function clearLink() {
+  if (!launch.has('ask')) return;
+  launch.delete('ask'); launch.delete('page'); launch.delete('thread');
+  history.replaceState(null,'',location.pathname+location.hash);
+}
+async function dashboard(thread,action='dashboard') {
+  const data=await api(action,'',false,thread);
+  if (data.thread!==thread || thread && !data.topics?.some(t=>t.id===thread)) throw new PanelError('找不到该话题。',409,'topic_missing');
+  return data;
+}
+function acceptHome(data) {
+  versions ??= data.assets;
+  if (home?.thread!==data.thread || home?.generation!==data.generation) {
+    draft=''; statusAt=0;
   }
-  if (statusRead && ['models','thinking','status','context'].includes(target)) await statusRead;
-  const [current] = await Promise.all([api('home','',false,thread),ensurePage(target)]);
-  if (home?.thread !== current.thread || home?.generation !== current.generation || target !== 'queue') draft = '';
-  if (target !== 'reminders') reminderPage = '';
-  home = current;
-  page = target;
-  content.replaceChildren();
-  header();
+  if (data.calendar) {calendar=data.calendar;calendarAt=Date.now()}
+  if (!data.hasActivity) calendar=null;
+  home=data;
+  homeAt=Date.now();
+}
+function showHome() {
+  page='home';
+  content=screen;
+  visibleAt=homeAt;
+  network(); header(); renderHome();
   window.scrollTo(0,0);
-  if (page==='home') {renderHome(); refreshExtras(true); return}
-  if (page==='display') return renderDisplay();
-  if (page==='reminders' || page==='activity') {
-    calendarAt=0;
-    if (!calendar) {
-      try {calendar=await api('calendar_summary')}
-      catch (e) {
-        if (refresh.hidden || !(e instanceof PanelError)) throw e;
-        if (page==='reminders') return legacyReminders();
-        const old=await api('activity');content.append(card(text(old.text)));return;
+}
+async function load(target, thread = home?.thread ?? 0, force=false) {
+  const id=revision;
+  if (target!=='home' && page==='home' && !writing) {
+    back.hidden=false; app.BackButton?.show();
+  }
+  const scopedRefresh=force && !['reminders','activity','memory'].includes(target);
+  const needsHome=!home || target==='home' || thread!==home.thread || scopedRefresh || writing && ['context','queue','sessions'].includes(target);
+  const [current]=await Promise.all([needsHome ? dashboard(thread,target==='home'?'dashboard':'home') : home,ensurePage(target)]);
+  checkCurrent(id);
+  if (target==='home') {
+    if (home && home.thread!==thread) {remember(thread);restored=false}
+    acceptHome(current);
+    clearLink(); showHome(); refreshExtras();
+    return;
+  }
+  // Page scripts append incrementally. Keep the confirmed DOM (including any
+  // in-progress form) mounted until the whole replacement is ready.
+  const previous=home, oldDraft=draft;
+  const stage=el('fieldset','');
+  stage.disabled=true;
+  content=stage;
+  stagedHome=previous;
+  home=current;
+  if (previous?.thread!==thread || previous?.generation!==current.generation || target!=='queue') draft='';
+  try {
+    if (target==='display') renderDisplay();
+    else {
+      try {await panelPages[target]()}
+      catch (error) {
+        if (!['reminders','activity'].includes(target) || !(error.status===400 || error.status===409 && !calendar)) throw error;
+        if (target==='reminders') renderReminders(await api('reminders',reminderPage));
+        else content.append(card(text((await api('activity')).text)));
       }
     }
+    checkCurrent(id);
+  } finally {
+    if (content===stage) {content=screen; home=previous; stagedHome=null; draft=oldDraft}
   }
-  await panelPages[page]();
+  if (current!==previous) acceptHome(current);
+  if (target!=='queue') draft='';
+  if (target!=='reminders') reminderPage='';
+  if (target!=='ask') clearLink();
+  if (target==='reminders' || target==='activity') calendarAt=0;
+  page=target;
+  screen.replaceChildren(...stage.childNodes);
+  visibleAt=target==='display'?homeAt:Date.now();
+  network(); header(); window.scrollTo(0,0);
 }
 const openPage = target => run(() => load(target));
 function link(target, value = '') {
@@ -346,7 +457,8 @@ function renderHome() {
     const thread=Number(select.value); select.value=home.thread;
     run(()=>load('home',thread));
   };
-  const topic=el('div','topic',copy(topicName(), home.session && !/^会话 [a-f0-9]{8}$/i.test(home.session) && home.session!==topicName() ? home.session : ''));
+  const session=home.session && !/^会话 [a-f0-9]{8}$/i.test(home.session) && home.session!==topicName() ? home.session : '';
+  const topic=el('div','topic',copy(topicName(), [restored?`上次选择 #${home.thread}`:'',session].filter(Boolean).join(' · ')));
   if (select.options.length>1) topic.append(icon('down'),select);
   const state=el('span','state',home.ask?'等待回答':home.migrating?'交接中':home.oneShot?'临时任务':home.busy?'执行中':home.running?'空闲':'未启动');
   topic.append(state);
@@ -390,42 +502,49 @@ function onHome(id) {
 function repaintHome(id) {
   if (onHome(id) && document.activeElement?.tagName!=='SELECT' && !dialog.open) renderHome();
 }
-let statusAt=0;
-function refreshExtras(force=false) {
+function refreshExtras() {
   const id=revision;
-  if (!statusRead && home.statusReady && home.running && !home.ask && !home.migrating && (force || home.connected && Date.now()-statusAt>15000)) {
+  if (!home.runtime && home.statusReady && home.running && !home.ask && !home.migrating && Date.now()-statusAt>15000) {
     statusAt=Date.now();
     const generation=home.generation;
-    statusRead=api('status').then(data=>{
+    api('status').then(data=>{
       if (!onHome(id) || home.generation!==generation) return;
       home.runtime=data; repaintHome(id);
-    }).catch(()=>{}).finally(()=>{statusRead=null});
+    }).catch(()=>{});
   }
   if (home.hasActivity && Date.now()-calendarAt>30000) {
     calendarAt=Date.now();
-    api('calendar_summary').then(data=>{calendar=data;repaintHome(id)}).catch(()=>{calendar=null});
+    api('calendar_summary').then(data=>{
+      if (onHome(id)) {calendar=data;repaintHome(id)}
+    }).catch(()=>{});
   }
 }
 function scheduleHome() {
   clearTimeout(refreshTimer);
-  if (!home || !onHome(revision)) return;
-  refreshTimer=setTimeout(refreshHome,home.busy || home.queued || !home.statusReady ? 2500 : 10000);
+  if (!home || !onHome(revision) || navigator.onLine===false) return;
+  const active=home.busy || home.queued || home.ask || home.migrating || home.oneShot || !home.statusReady;
+  refreshTimer=setTimeout(refreshHome,disconnected?12000:active?2500:15000);
 }
+let polling;
 async function refreshHome() {
   const id=revision;
-  if (!onHome(id) || pending) return;
+  if (!onHome(id) || pending || polling===id) return;
+  polling=id;
   try {
-    const current=await api('home');
+    const current=await dashboard(home.thread,'home');
     if (!onHome(id) || pending) return;
-    const changed=current.generation!==home.generation || current.busy!==home.busy || current.statusReady && !home.statusReady;
-    if (!changed && !current.runtime) current.runtime=home.runtime;
+    if (current.generation===home.generation && current.running && !current.runtime && current.busy===home.busy) current.runtime=home.runtime;
     const same=JSON.stringify(home)===JSON.stringify(current);
-    home=current;
+    acceptHome(current);
+    visibleAt=homeAt; network();
     if(!same) repaintHome(id);
-    refreshExtras(changed);
+    refreshExtras();
   } catch (e) {
-    if (onHome(id)) $('#network').textContent='等待重连';
-  } finally {if(onHome(id))scheduleHome()}
+    if (onHome(id) && e instanceof PanelError) inform(e.message,true);
+  } finally {
+    if (polling===id) polling=null;
+    if (onHome(id)) scheduleHome();
+  }
 }
 function renderDisplay() {
   const group = card();
@@ -433,6 +552,7 @@ function renderDisplay() {
   for (const [key, label] of Object.entries(labels)) {
     const toggle = button('row', () => run(async () => {
       home.display = await api('display', JSON.stringify({...home.display, [key]:!home.display[key]}), true);
+      visibleAt=Date.now(); network();
       renderDisplay();
       return '显示设置已保存';
     }, true), copy(label), el('span', 'switch'));
@@ -465,7 +585,6 @@ function sessionChange(action, value) {
   run(async () => {
     const result = await api(action, value, true);
     draft = '';
-    content.replaceChildren();
     await load(action === 'followup' ? 'queue' : 'home');
     return result.message;
   }, true);
@@ -490,7 +609,6 @@ function reminderButtons(row, detail, stripNumber) {
     const change = () => run(async () => {
       const result = await api('reminders', value, true);
       reminderPage = '';
-      content.replaceChildren(card(text(result.text)));
       renderReminders(await api('reminders'));
       return result.text;
     }, true);
@@ -525,19 +643,17 @@ function renderReminders(data) {
 }
 function goBack() {
   if (dialog.open) return dialog.close();
-  if (pending || page === 'home') return;
-  page = 'home';
+  if (writing || refresh.hidden || !home || page==='home' && !pending) return;
+  invalidate(); unlock();
+  if (stagedHome) {home=stagedHome; stagedHome=null}
   draft = reminderPage = '';
-  header();
-  content.replaceChildren();
-  renderHome();
-  window.scrollTo(0, 0);
-  openPage('home');
+  clearLink(); inform(''); showHome();
+  refreshHome();
 }
 back.append(icon('back'));
 refresh.append(icon('refresh'));
 back.onclick = goBack;
-refresh.onclick = () => openPage(page);
+refresh.onclick = () => home ? run(()=>load(page,home.thread,true)) : start();
 $('#cancel').onclick = () => dialog.close();
 function connectApp() {
   const sdk=window.Telegram?.WebApp;
@@ -550,17 +666,39 @@ if (window.Telegram?.WebApp) connectApp();
 else document.querySelector('script[src]').addEventListener('load',connectApp,{once:true});
 function reconnect() {
   if (document.hidden || pending || refresh.hidden) return;
-  if (!home) openPage('home'); else if(page==='home') refreshHome();
+  if (!home) start(); else if(page==='home') refreshHome();
 }
 document.addEventListener('visibilitychange',reconnect);
 window.addEventListener('online',reconnect);
-window.addEventListener('offline',()=>{$('#network').textContent='网络已断开'});
-if (!app.initData) denied('无法验证身份.');
-else {
-  const thread = Number(launch.get('thread'));
-  const initial = launch.get('page')==='ask' && launch.has('ask') ? 'ask' : 'home';
-  run(()=>load(initial,Number.isSafeInteger(thread) && thread>=0 ? thread:0));
+window.addEventListener('offline',()=>{disconnected=true;network()});
+function start() {
+  return run(async()=>{
+    const direct=launch.get('page')==='ask' && launch.has('ask');
+    const raw=launch.get('thread');
+    const valid=raw!==null && /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw));
+    const thread=valid ? Number(raw) : direct ? 0 : savedThread();
+    let current, warning='';
+    try {current=await dashboard(thread)}
+    catch (error) {
+      if (!thread || error.code!=='topic_missing') throw error;
+      current=await dashboard(0);
+      warning='原话题不可用，已切回主会话。';
+      if (!direct) remember(0);
+    }
+    acceptHome(current);
+    restored=!direct && !valid && !!current.thread;
+    showHome();
+    if (direct && !warning && valid && launch.get('ask')) {
+      try {await load('ask')}
+      catch (error) {clearLink();throw error}
+      return;
+    }
+    clearLink(); refreshExtras();
+    return warning || (direct?'问题链接已失效，请回到聊天查看。':'');
+  });
 }
+if (!app.initData) denied('无法验证身份.');
+else start();
 </script>
 </body>
 </html>

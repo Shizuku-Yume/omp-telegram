@@ -66,6 +66,7 @@ type Bridge struct {
 	forgetRequests       chan bindingForgetRequest
 	commandMenus         commandMenuState
 	panelCalls           chan *panelCall
+	maintenance          sync.RWMutex
 	widgetMu             sync.Mutex
 	display              atomic.Pointer[panelDisplay]
 	languageMu           sync.Mutex
@@ -84,6 +85,7 @@ type incoming struct {
 	callback     *telegram.CallbackQuery
 	stopDraft    int64
 	panel        *panelCall
+	maintenance  *maintenanceProbe
 	widget       *telegram.WidgetQuery
 }
 type target struct{ chat, thread int64 }
@@ -758,6 +760,16 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	b := &Bridge{cfg: cfg, version: version, db: db, tg: tg, bot: bot, log: log, telegramLog: telegramLog, storeLog: storeLog, mediaLog: mediaLog, rpcLog: rpcLog, slots: make(chan struct{}, cfg.MaxWorkers), fatal: make(chan error, 1), mediaSlots: make(chan struct{}, 2), resumeSlots: make(chan struct{}, 2), ctx: ctx, workerExits: make(chan workerExit), forgetRequests: make(chan bindingForgetRequest, 16)}
+	if !b.awaitMaintenanceRelease(ctx) {
+		cancel()
+		return nil
+	}
+	if cfg.PersonalChat {
+		if err := db.SeedContact(bot.ID, cfg.AllowedUsers[0]); err != nil {
+			cancel()
+			return err
+		}
+	}
 	if err := b.initializeArgsSelection(); err != nil {
 		cancel()
 		storeLog.Error("OMP argument selection load failed", "event", "omp_args_selection_failed", "error_kind", "persistence")
@@ -818,6 +830,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 	wake := make(chan struct{}, 1)
 	var pollBackoff time.Duration
 	var nextHeartbeat time.Time
+	var nextPollError time.Time
 	go func() {
 		defer b.wg.Done()
 		for ctx.Err() == nil {
@@ -831,6 +844,10 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 			if err != nil {
 				if ctx.Err() != nil {
 					return
+				}
+				if b.cfg.PersonalChat && time.Now().After(nextPollError) {
+					b.recordSignal(store.PollFailure)
+					nextPollError = time.Now().Add(time.Minute)
 				}
 				logTelegramFailure(b.telegramLog, slog.LevelWarn, "poll_failed", "telegram polling failed", err)
 				pollBackoff = nextPollDelay(pollBackoff, telegram.ClassifyError(err).RetryAfter)
@@ -846,6 +863,14 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 					return
 				}
 				nextHeartbeat = time.Now().Add(time.Minute)
+			}
+			// An empty long poll needs neither a write fence nor a dispatch
+			// wakeup. Keep polling at the same offset until there is input.
+			if len(updates) == 0 {
+				continue
+			}
+			if !b.admitPoll(ctx) {
+				return
 			}
 			for _, u := range updates {
 				var err error
@@ -864,15 +889,21 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 					var raw []byte
 					raw, err = json.Marshal(u)
 					if err == nil {
-						err = db.Accept(u.UpdateID, raw)
+						if b.ownerContact(u.Message) {
+							err = db.AcceptContact(u.UpdateID, raw, u.Message.MessageThreadID)
+						} else {
+							err = db.Accept(u.UpdateID, raw)
+						}
 					}
 				}
 				if err != nil {
+					b.maintenance.RUnlock()
 					b.storeLog.Error("update persistence failed", "event", "inbox_state_write_failed", "reason", "accept", "error_kind", "persistence")
 					b.fail(err)
 					return
 				}
 			}
+			b.maintenance.RUnlock()
 			select {
 			case wake <- struct{}{}:
 			default:
@@ -885,7 +916,11 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 	pendingCycleActive := false
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
+	gate := b.newMaintenanceGate()
 	for {
+		if gate.drain(ctx, workers) && ctx.Err() != nil {
+			return nil
+		}
 		if len(delivered) > 0 {
 			ids := make([]int64, 0, len(delivered))
 			for id := range delivered {
@@ -1237,6 +1272,8 @@ func (b *Bridge) deliver(ctx context.Context) error {
 			if err == nil && side != nil {
 				clearBtwKeyboard = side.sent(message.MessageID, keyboard != nil)
 			}
+		case "link":
+			message, err = b.tg.SendArtifactLink(ctx, o.Chat, o.Thread, o.Text)
 		case "photo", "document", "video":
 			message, err = b.tg.SendFile(ctx, o.Chat, o.Thread, o.Kind, o.Path, o.Name, o.Text, telegram.SendOptions{ReplyToMessageID: o.ReplyTo})
 		default:
@@ -1331,8 +1368,10 @@ func (b *Bridge) deliver(ctx context.Context) error {
 			b.cleanupDeliveredProgress(ctx, o.InboxID)
 		}
 		if o.Kind != "text" {
-			if removeErr := removeOutboxSnapshot(filepath.Join(b.cfg.DataDir, "attachments", "outbox"), o.Path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				b.storeLog.Warn("attachment cleanup failed", "event", "snapshot_cleanup_failed")
+			if o.Kind != "link" {
+				if removeErr := removeOutboxSnapshot(filepath.Join(b.cfg.DataDir, "attachments", "outbox"), o.Path); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+					b.storeLog.Warn("attachment cleanup failed", "event", "snapshot_cleanup_failed")
+				}
 			}
 			if state != store.OutboxDone {
 				source := i18n.Msg.AttachmentDeliveryFailedWillNotReplayedAutomatically
@@ -2049,6 +2088,13 @@ func (w *worker) run() {
 			w.forgetFinished(result)
 			continue
 		case in := <-input:
+			if in.maintenance != nil {
+				w.parkForMaintenance(in.maintenance, burst.ready != nil)
+				if w.ctx.Err() != nil {
+					return
+				}
+				continue
+			}
 			w.receiveInput(&burst, in)
 			w.dispatch()
 			continue
@@ -2164,6 +2210,13 @@ func (w *worker) run() {
 		case result := <-w.forgetResults:
 			w.forgetFinished(result)
 		case in := <-input:
+			if in.maintenance != nil {
+				w.parkForMaintenance(in.maintenance, burst.ready != nil)
+				if w.ctx.Err() != nil {
+					return
+				}
+				continue
+			}
 			w.receiveInput(&burst, in)
 		case <-burst.ready:
 			w.flushBurst(&burst)
@@ -2641,6 +2694,9 @@ func (w *worker) failed() {
 	clientID := uint64(0)
 	if w.client != nil {
 		clientID = w.client.ID()
+	}
+	if clientID != 0 && w.rpcExitPendingClientID != clientID && w.personal() {
+		w.b.recordSignal(store.WorkerFailure)
 	}
 	if clientID != 0 && w.rpcOperationActive && w.rpcOperationClientID == clientID {
 		if w.rpcExitPendingClientID != clientID {
@@ -3454,6 +3510,9 @@ func (w *worker) startInternalWithArgs(resume bool, target, expectedCWD string, 
 		reason := omp.ClassifyError(e)
 		if !errors.Is(w.ctx.Err(), context.Canceled) && reason != "cancelled" {
 			w.log.Error("runtime startup failed", "event", "runtime_start_failed", "reason", reason, "generation", w.conversationGeneration())
+			if w.personal() {
+				w.b.recordSignal(store.WorkerFailure)
+			}
 		}
 		if reserved {
 			<-w.b.slots
@@ -5382,7 +5441,7 @@ func (w *worker) processEvent(raw []byte, beforeAck bool) {
 			return
 		}
 	}
-	if w.usesPanelDisplay() {
+	if w.personal() && e.Type == "message_end" {
 		w.observePanelModel(e)
 	}
 	if w.replyStatusEvent(e) {
@@ -5992,6 +6051,9 @@ func appendProgressToolDetail(lines []string, label, detail string, budget *int)
 func (w *worker) renderProgress() string {
 	if !w.taskRunning() {
 		return ""
+	}
+	if w.personal() && w.draft.unsupported {
+		return w.personalFallbackProgress(time.Now())
 	}
 	nativeStatus := w.progressNativeStatus()
 	// Defer spacing until the next nonempty section so empty groups leave no gaps.

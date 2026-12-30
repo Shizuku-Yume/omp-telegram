@@ -16,10 +16,10 @@ var todoSeed = maphash.MakeSeed()
 
 // Keep only bounded literal rows and the order of currently closed tasks.
 type todoProgress struct {
-	closed, total int
-	rows          []string
-	revision      uint64
-	closedAt      []todoClosure // Sorted by key, including off-screen tasks.
+	closed, total, abandoned int
+	rows                     []string
+	revision                 uint64
+	closedAt                 []todoClosure // Sorted by key, including off-screen tasks.
 }
 
 type todoClosure struct {
@@ -57,6 +57,12 @@ func (w *worker) updateTodoProgress(eventType string, raw []byte) {
 	var snapshot todoSnapshot
 	switch eventType {
 	case "todo_auto_clear":
+		// The native list can disappear before the answer is committed. Keep
+		// just the last fully closed projection for the folded receipt.
+		if todo := w.progress.Todo; w.collectTrace() && todo.total > 0 && todo.closed == todo.total {
+			todo.closedAt = nil
+			w.progress.Trace.closedTodo = todo
+		}
 		w.progress.Todo = todoProgress{}
 		return
 	case "todo_updated":
@@ -97,6 +103,9 @@ func (w *worker) updateTodoProgress(eventType string, raw []byte) {
 			switch task.Status {
 			case "completed", "abandoned": // OMP's isClosedTodo
 				next.closed++
+				if task.Status == "abandoned" {
+					next.abandoned++
+				}
 				if showText {
 					// Only identities with a closed occurrence need a counter.
 					if occurrences == nil {
@@ -118,6 +127,7 @@ func (w *worker) updateTodoProgress(eventType string, raw []byte) {
 		}
 		next.visibleRows(snapshot, w.progress.Todo, min(limit, next.total), occurrences)
 	}
+	w.progress.Trace.closedTodo = todoProgress{}
 	w.progress.Todo = next
 	w.timelineTodo(next)
 }

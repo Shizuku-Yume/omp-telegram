@@ -21,14 +21,16 @@ type timelineState struct {
 }
 
 type timelineEntry struct {
-	Started  int64           `json:"started"`
-	Duration int64           `json:"duration"`
-	Status   string          `json:"status"`
-	Phase    string          `json:"phase,omitempty"`
-	Tools    int             `json:"tools,omitempty"`
-	Failed   int             `json:"failed,omitempty"`
-	Omitted  int             `json:"omitted,omitempty"`
-	Events   []timelineEvent `json:"events,omitempty"`
+	Started       int64           `json:"started"`
+	Duration      int64           `json:"duration"`
+	Status        string          `json:"status"`
+	Phase         string          `json:"phase,omitempty"`
+	Tools         int             `json:"tools,omitempty"`
+	Failed        int             `json:"failed,omitempty"`
+	Omitted       int             `json:"omitted,omitempty"`
+	Events        []timelineEvent `json:"events,omitempty"`
+	ArtifactTask  string          `json:"artifactTask,omitempty"`
+	ArtifactCount int             `json:"artifactCount,omitempty"`
 }
 
 type timelinePage struct {
@@ -42,12 +44,16 @@ func (w *worker) timelinePhase() string {
 	switch {
 	case w.compacting || w.sessionOp == sessionOperationCompact:
 		return "正在整理上下文"
-	case w.ask != nil:
+	case w.ask != nil || w.askSending != 0:
 		return "等你回复"
 	case w.controlOp == controlAbort:
 		return "正在停止"
 	case w.progress.Retrying:
 		return "正在重试"
+	case w.awaitingContinuation:
+		return "等待继续处理"
+	case w.progress.Trace.waiting():
+		return "正在等待结果"
 	case len(w.progress.ActiveTools) != 0:
 		return "正在使用工具"
 	case w.progress.Thinking.active && w.displaySettings().Thinking:
@@ -82,6 +88,12 @@ func (w *worker) panelLive() map[string]any {
 }
 
 func (e *timelineEntry) filter(d panelDisplay) {
+	for i := range e.Events {
+		item := &e.Events[i]
+		if item.Kind == "child" || item.Kind == "dot" {
+			item.Name = traceChildName(item.Name)
+		}
+	}
 	if !d.Thinking || !d.Todo {
 		e.Events = slices.DeleteFunc(e.Events, func(event timelineEvent) bool {
 			return event.Kind == "thinking" && !d.Thinking || event.Kind == "todo" && !d.Todo
@@ -102,6 +114,7 @@ func (w *worker) timelineSnapshot(status string) *timelineEntry {
 	if !w.taskActive() {
 		return e
 	}
+	e.ArtifactTask = w.artifactTask()
 	t := &w.progress.Trace
 	e.Tools, e.Failed = t.finished, t.failed
 	d := w.displaySettings()
@@ -124,7 +137,7 @@ func (w *worker) timelineSnapshot(status string) *timelineEntry {
 		if status != "running" {
 			state = "uncertain"
 		}
-		item := timelineTool(tool.Name, state, now.Sub(tool.StartedAt))
+		item := timelineTool(traceToolName(tool.Name), state, now.Sub(tool.StartedAt))
 		item.At = now.UnixMilli()
 		e.Events = append(e.Events, item)
 	}
@@ -228,6 +241,7 @@ func (w *worker) panelTimeline(p *panelCall) {
 			entry.filter(display)
 			page.History = append(page.History, entry)
 		}
+		w.b.fillTimelineArtifacts(p.ctx, binding, &page)
 		p.ok(page)
 	}()
 }

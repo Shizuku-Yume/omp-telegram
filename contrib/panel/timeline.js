@@ -81,7 +81,16 @@
   function renderHistory(box, data) {
     box.replaceChildren();
     if (data.incomplete) box.append(note('部分记录暂时无法读取，请稍后刷新。'));
-    for (const entry of data.history || []) box.append(historyCard(entry));
+    for (const entry of data.history || []) {
+      const item = historyCard(entry);
+      if (entry.artifactCount > 0 && entry.artifactTask) {
+        item.append(button('row', () => run(async () => {
+          await ensurePage('artifacts');
+          await panelPages.openTaskArtifacts(entry.artifactTask);
+        }), `查看成果 (${entry.artifactCount})`, icon('next')));
+      }
+      box.append(item);
+    }
     if (!data.history?.length && !data.incomplete) box.append(card(text('还没有任务记录。')));
     if (data.next) {
       const more = button('', () => run(async () => {

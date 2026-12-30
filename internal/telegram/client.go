@@ -72,6 +72,8 @@ type Message struct {
 	Document            *Document          `json:"document"`
 	Video               *Video             `json:"video,omitempty"`
 	Voice               *Voice             `json:"voice,omitempty"`
+	Sticker             *struct{}          `json:"sticker,omitempty"`
+	VideoNote           *struct{}          `json:"video_note,omitempty"`
 	WebAppData          *WebAppData        `json:"web_app_data,omitempty"`
 	MediaGroupID        string             `json:"media_group_id"`
 	ReplyToMessage      *Message           `json:"reply_to_message"`

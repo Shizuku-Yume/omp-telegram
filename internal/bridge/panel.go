@@ -16,7 +16,7 @@ func (b *Bridge) routePanel(workers map[target]*worker, p *panelCall) {
 	if w == nil {
 		binding, err := b.bindingForWorker(key)
 		if err != nil || key.thread != 0 && binding.Generation == 0 {
-			p.fail("找不到该话题，请刷新面板。")
+			p.respond(panelReply{Error: "找不到该话题，请刷新面板。", Code: "topic_missing"})
 			return
 		}
 		w = b.launchWorker(b.ctx, key, binding, false, nil)
@@ -32,7 +32,7 @@ func (w *worker) handlePanel(p *panelCall) {
 		return
 	}
 	if !w.b.panelEnabled() || !w.personal() || w.key.thread != p.Thread || w.key.thread != 0 && w.binding.Generation == 0 {
-		p.fail("找不到该话题，请刷新面板。")
+		p.respond(panelReply{Error: "找不到该话题，请刷新面板。", Code: "topic_missing"})
 		return
 	}
 	if p.mutation() && p.Generation != w.binding.Generation {
@@ -40,7 +40,7 @@ func (w *worker) handlePanel(p *panelCall) {
 		return
 	}
 	w.touchLogicalActivity()
-	if p.Action == "home" {
+	if p.Action == "home" || p.Action == "dashboard" {
 		w.panelHome(p)
 		return
 	}

@@ -1,12 +1,14 @@
 package bridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -19,14 +21,18 @@ import (
 )
 
 var telegramSendTools = []map[string]any{{
-	"name": "telegram_send", "label": "Send Telegram attachment", "loadMode": "essential",
-	"description": "Queue a file from the current workspace for delivery to this Telegram conversation when requested. Use photo for inline JPEG/PNG, video for MP4, or document for original files. Only regular files inside this workspace are allowed. Success means queued, not confirmed delivery.",
+	"name": "telegram_send", "label": "Send Telegram product", "loadMode": "essential",
+	"description": "When asked to create or deliver outputs, call once per finished product before your final reply, not just a local path. Use photo for screenshots (JPEG/PNG), video for MP4, document for builds and other originals, or link with url and name for a requested public HTTPS link. Never scan for products or send unrequested files or secrets. Report each failure separately. Success means queued, not confirmed delivery.",
 	"parameters": map[string]any{"type": "object", "properties": map[string]any{
 		"path":    map[string]any{"type": "string", "description": "Path to an existing file inside the current workspace."},
-		"kind":    map[string]any{"type": "string", "enum": []string{"photo", "document", "video"}, "description": "Defaults to document; photo requires JPEG/PNG within Telegram photo limits; video is for MP4."},
+		"kind":    map[string]any{"type": "string", "enum": []string{"photo", "document", "video", "link"}, "description": "Defaults to document. Provide path for files, or url instead for link."},
+		"url":     map[string]any{"type": "string", "description": "Link only: plain public HTTPS URL. No credentials, IP, port, query, fragment or percent encoding."},
+		"name":    map[string]any{"type": "string", "description": "Link only: short descriptive label, up to 60 letters, digits, spaces, hyphens or underscores. No host or path."},
 		"caption": map[string]any{"type": "string", "description": "Optional caption, at most 1024 UTF-16 code units."},
-	}, "required": []string{"path"}, "additionalProperties": false},
+	}, "additionalProperties": false},
 }}
+
+var artifactLinkName = regexp.MustCompile(`^[\p{L}\p{N} _-]{1,60}$`)
 
 const (
 	albumQuietPeriod = 500 * time.Millisecond
@@ -47,6 +53,7 @@ type mediaResult struct {
 type sendResult struct {
 	social     bool
 	id         string
+	task       string
 	generation int64
 	file       media.File
 	err        error
@@ -1015,10 +1022,28 @@ func (w *worker) hostSend(event rpcEvent) {
 		Path    string
 		Kind    string
 		Caption string
+		URL     string
+		Name    string
 	}
-	decoder := json.NewDecoder(strings.NewReader(string(event.Arguments)))
+	decoder := json.NewDecoder(bytes.NewReader(event.Arguments))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&request) != nil || request.Path == "" {
+	if decoder.Decode(&request) != nil {
+		w.sendHostResult(client, event.ID, "Invalid attachment request.", true)
+		return
+	}
+	if request.Kind == "link" {
+		name := strings.TrimSpace(request.Name)
+		if name == "" {
+			name = "HTTPS"
+		}
+		if request.Path != "" || request.Caption != "" || !artifactLinkName.MatchString(name) || !telegram.ValidArtifactLink(request.URL) {
+			w.sendHostResult(client, event.ID, "Use a public HTTPS link and a short plain label only. No credentials, ports, query, fragment or percent encoding.", true)
+			return
+		}
+		w.queueProduct(client, event.ID, w.artifactTask(), media.File{Kind: "link", Name: name, Caption: request.URL}, w.mediaTaskLogger(w.active))
+		return
+	}
+	if request.Path == "" || request.URL != "" || request.Name != "" {
 		w.sendHostResult(client, event.ID, "Invalid attachment request.", true)
 		return
 	}
@@ -1038,6 +1063,7 @@ func (w *worker) hostSend(event rpcEvent) {
 		snapshot = media.PersonalSnapshot
 	}
 	mediaLogger := w.mediaTaskLogger(w.active)
+	task := w.artifactTask()
 	w.background.Add(1)
 	go func() {
 		defer w.background.Done()
@@ -1051,7 +1077,7 @@ func (w *worker) hostSend(event rpcEvent) {
 		case <-ctx.Done():
 			err = ctx.Err()
 		}
-		result := sendResult{id: event.ID, generation: generation, client: client, file: file, err: err, logger: mediaLogger}
+		result := sendResult{id: event.ID, task: task, generation: generation, client: client, file: file, err: err, logger: mediaLogger}
 		select {
 		case w.sendResults <- result:
 		case <-w.ctx.Done():
@@ -1063,7 +1089,7 @@ func (w *worker) hostSend(event rpcEvent) {
 func (w *worker) preparedSend(result sendResult) {
 	defer w.beginConsumerPhase("result", "prepared_send").end()
 	cancel, pending := w.hostRequests[result.id]
-	if !pending || w.client != result.client || result.generation != w.binding.Generation {
+	if !pending || w.client != result.client || result.generation != w.binding.Generation || !result.social && result.task != w.artifactTask() {
 		removeMediaSnapshot(result.file.Path, result.logger)
 		return
 	}
@@ -1080,15 +1106,18 @@ func (w *worker) preparedSend(result sendResult) {
 		w.sendHostResult(result.client, result.id, result.err.Error(), true)
 		return
 	}
-	file := result.file
-	if err := w.b.db.EnqueueArtifact(w.key.chat, w.key.thread, file.Kind, file.Path, file.Name, file.Caption); err != nil {
-		result.logger.Error("attachment persistence failed", "event", "attachment_persist_failed", "error_kind", "persistence")
-		removeMediaSnapshot(file.Path, result.logger)
-		w.sendHostResult(result.client, result.id, "Cannot persist attachment delivery.", true)
+	w.queueProduct(result.client, result.id, result.task, result.file, result.logger)
+}
+
+func (w *worker) queueProduct(client *omp.Client, id, task string, file media.File, logger *slog.Logger) {
+	if err := w.b.db.EnqueueArtifact(w.key.chat, w.key.thread, task, file.Kind, file.Path, file.Name, file.Caption); err != nil {
+		logger.Error("attachment persistence failed", "event", "attachment_persist_failed", "error_kind", "persistence")
+		removeMediaSnapshot(file.Path, logger)
+		w.sendHostResult(client, id, "Cannot persist attachment delivery.", true)
 		w.b.fail(err)
 		return
 	}
-	w.sendHostResult(result.client, result.id, "Attachment queued for this Telegram conversation. Delivery is not yet confirmed.", false)
+	w.sendHostResult(client, id, "Attachment queued for this Telegram conversation. Delivery is not yet confirmed.", false)
 }
 
 func (w *worker) drainMediaResults() {

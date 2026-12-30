@@ -1,10 +1,14 @@
 package bridge
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +17,160 @@ import (
 	"omp-telegram/internal/store"
 	"omp-telegram/internal/telegram"
 )
+
+func TestPanelArtifactsLateTaskReceipts(t *testing.T) {
+	w := timelineWorker(t)
+	b, db, ctx := w.binding, w.b.db, w.ctx
+	task := w.artifactTask()
+	w.logTaskComplete(w.active, "done")
+	w.active++
+	other := w.artifactTask()
+	w.logTaskComplete(w.active, "done")
+	w.active = 0
+	check := func(want int) {
+		t.Helper()
+		page := readTimeline(t, w, "")
+		if len(page.History) != 2 || page.History[0].ArtifactCount != 0 || page.History[1].ArtifactCount != want {
+			t.Fatalf("incorrect per-task receipt counts: %+v", page.History)
+		}
+		items, err := db.PanelArtifacts(ctx, b.Bot, b.Chat, b.Thread, math.MaxInt64, task, "", "", 20)
+		if err != nil || len(items) != want {
+			t.Fatalf("task filter: %+v, %v", items, err)
+		}
+		for _, item := range items {
+			if !item.CanResend || item.Task != task || item.Name != "网站" && item.Name != "build.apk" {
+				t.Fatalf("unexpected receipt: %+v", item)
+			}
+		}
+	}
+	claim := func(thread int64, key, kind, name string) store.Output {
+		t.Helper()
+		if err := db.EnqueueArtifact(b.Chat, thread, key, kind, "", name, "https://example.org/release"); err != nil {
+			t.Fatal(err)
+		}
+		o, err := db.ClaimNextOutput(ctx, math.MaxInt64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return o
+	}
+	o := claim(b.Thread, task, "link", "网站")
+	check(0)
+	if err := db.MarkAttachmentDelivered(o.ID, b.Bot, 200); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	for _, state := range []store.OutboxState{store.OutboxFailed, store.OutboxUncertain} {
+		failed := claim(b.Thread, task, "photo", "failure.png")
+		if err := db.MarkOutput(failed.ID, state); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ArtifactMessage(ctx, b.Bot, b.Chat, b.Thread, failed.ID); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal("unconfirmed upload became copyable")
+		}
+	}
+	for _, scope := range []struct{ bot, thread int64 }{{b.Bot + 1, b.Thread}, {b.Bot, b.Thread + 1}} {
+		foreign := claim(scope.thread, task, "document", "foreign.txt")
+		if err := db.MarkAttachmentDelivered(foreign.ID, scope.bot, 201); err != nil {
+			t.Fatal(err)
+		}
+	}
+	missing := claim(b.Thread, other, "document", "no-receipt.zip")
+	if err := db.MarkAttachmentDelivered(missing.ID, b.Bot, 0); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+	build := claim(b.Thread, task, "document", "build.apk")
+	if err := db.MarkAttachmentDelivered(build.ID, b.Bot, 202); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if _, err := db.DB.Exec("DELETE FROM outbox WHERE id=?", o.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(1)
+}
+
+func TestPanelArtifactHostToolProducts(t *testing.T) {
+	w := fenceWorker(t)
+	w.progress.StartedAt = time.Unix(1000, 0)
+	for _, raw := range []string{"https://localhost/path", "https://example.org/?signature=private"} {
+		fenceEvent(t, w, map[string]any{"type": "host_tool_call", "id": "invalid", "toolName": "telegram_send", "arguments": map[string]string{"kind": "link", "url": raw}})
+	}
+	if fenceCount(t, w) != 0 {
+		t.Fatal("unsafe URL queued")
+	}
+	if err := os.WriteFile(filepath.Join(w.binding.Workspace, "build.apk"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fenceBatch(t, w, "build", "telegram_send", "site", "telegram_send")
+	fenceEvent(t, w, map[string]any{"type": "host_tool_call", "id": "site-request", "toolCallId": "site", "toolName": "telegram_send", "arguments": map[string]string{"kind": "link", "name": "演示", "url": "https://example.org/release"}})
+	fenceSend(t, w, "build-request", "build", "build.apk")
+	w.preparedSend(fencePrepare(t, w))
+	fenceEnd(t, w, "build", "telegram_send", false)
+	rows, err := w.b.db.DB.Query(`SELECT name,artifact_task,kind,path,text FROM outbox WHERE kind!='text' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for _, want := range []string{"build.apk", "演示"} {
+		var name, task, kind, path, text string
+		if !rows.Next() || rows.Scan(&name, &task, &kind, &path, &text) != nil || name != want || task != w.artifactTask() {
+			t.Fatalf("missing ordered task product: %s", want)
+		}
+		if want == "演示" && (kind != "link" || path != "" || text != "https://example.org/release") {
+			t.Fatal("link was not queued as a standalone message")
+		}
+	}
+	if rows.Next() || rows.Err() != nil {
+		t.Fatal("unexpected additional deliveries or read failure")
+	}
+}
+
+func TestPanelArtifactLinkDelivery(t *testing.T) {
+	for _, raw := range []string{
+		"http://example.org/", "https://example.org/?token=private", "https://example.org/#private", "https://example.org/%3Ftoken",
+		"https://user:pass@example.org/", "https://example.org:9999/", "https://127.0.0.1/", "https://[::1]/", "https://192.168.0.1/",
+		"https://10.0.0.1.nip.io/", "https://169.254.169.254/", "https://localhost/", "https://host.internal/", "https://printer.local/",
+		"https://example.org/\nhttps://other.org", "https://example.org\\@localhost/", "https://example.org/private?X-Amz-Signature=test",
+	} {
+		if telegram.ValidArtifactLink(raw) {
+			t.Errorf("unsafe product accepted: %q", raw)
+		}
+		for _, kind := range []string{"link", "document"} {
+			if name := artifactDisplayName(store.PanelArtifact{Name: raw, Kind: kind}); name != "HTTPS" && name != "附件" {
+				t.Errorf("unsafe preview: %q", name)
+			}
+		}
+	}
+	const link = "https://example.org/releases/v1.0/app-arm64.apk"
+	previous := http.DefaultTransport
+	defer func() { http.DefaultTransport = previous }()
+	receiptThread := 13
+	http.DefaultTransport = logTestTransport(func(req *http.Request) (*http.Response, error) {
+		var payload struct {
+			Chat    int64  `json:"chat_id"`
+			Thread  int64  `json:"message_thread_id"`
+			Text    string `json:"text"`
+			Preview struct {
+				Disabled bool `json:"is_disabled"`
+			} `json:"link_preview_options"`
+		}
+		if !strings.HasSuffix(req.URL.Path, "/sendMessage") || json.NewDecoder(req.Body).Decode(&payload) != nil || payload.Chat != 7 || payload.Thread != 13 || payload.Text != link || !payload.Preview.Disabled {
+			t.Fatal("product link fetched, modified, unfurled, or routed outside the topic")
+		}
+		body := `{"ok":true,"result":{"message_id":123,"chat":{"id":7},"message_thread_id":` + strconv.Itoa(receiptThread) + `}}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	message, err := newTestTelegram(t).SendArtifactLink(t.Context(), 7, 13, link)
+	if err != nil || message.MessageID != 123 {
+		t.Fatalf("missing link receipt: %v", err)
+	}
+	receiptThread++
+	if _, err := newTestTelegram(t).SendArtifactLink(t.Context(), 7, 13, link); err == nil || !telegram.DeliveryUncertain(err) {
+		t.Fatal("mismatched topic receipt accepted or safe to replay")
+	}
+}
 
 func TestPanelArtifactResendUsesConfirmedTopicMessage(t *testing.T) {
 	db, err := store.Open(t.TempDir())
@@ -55,11 +213,13 @@ func TestPanelArtifactResendUsesConfirmedTopicMessage(t *testing.T) {
 	}
 	deliver := func(bot, chat, thread int64, export bool) string {
 		t.Helper()
-		enqueue := db.EnqueueArtifact
+		var err error
 		if export {
-			enqueue = db.EnqueueAttachment
+			err = db.EnqueueAttachment(chat, thread, "document", "/private/path", "sample.txt", "private caption")
+		} else {
+			err = db.EnqueueArtifact(chat, thread, "", "document", "/private/path", "sample.txt", "private caption")
 		}
-		if err := enqueue(chat, thread, "document", "/private/path", "sample.txt", "private caption"); err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
 		o, err := db.ClaimNextOutput(w.ctx, math.MaxInt64)

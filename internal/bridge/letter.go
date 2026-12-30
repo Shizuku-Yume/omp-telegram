@@ -13,12 +13,6 @@ import (
 	"omp-telegram/internal/telegram"
 )
 
-// Only the free private-chat effects. The Bot API has no effect-list method.
-var letterEffects = map[string]string{
-	"heart": "5159385139981059251", "party": "5046509860389126442", "fire": "5104841245755180586",
-	"thumbs_up": "5107584321108051014", "thumbs_down": "5104858069142078462", "poop": "5046589136895476101",
-}
-
 func (b *Bridge) deliverLetter(ctx context.Context, key target, workspace string, r socialRequest) (string, error) {
 	if r.Action == "emojis" {
 		choices, err := b.tg.CustomEmoji(ctx, nil)
@@ -76,24 +70,34 @@ func (b *Bridge) deliverLetter(ctx context.Context, key target, workspace string
 		if err != nil {
 			return b.local("Use an editable assistant_text reference in this topic.", "只能更改同话题中可编辑的 assistant_text, 请用 find 确认目标."), err
 		}
-		err = b.tg.EditLetter(ctx, key.chat, id, html, photos)
+		msg, err := b.tg.EditLetter(ctx, key.chat, id, html, photos)
+		var replacement *string
+		if err == nil {
+			body := letterBody(blocks)
+			replacement = &body
+		}
 		// A cancelled HTTP request still has to release its durable claim.
 		finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if e := b.db.FinishPersonalEdit(finish, b.bot.ID, key.chat, key.thread, id, err == nil || telegram.DeliveryUncertain(err)); e != nil {
+		if e := b.db.FinishPersonalEdit(finish, b.bot.ID, key.chat, key.thread, id, err == nil || telegram.DeliveryUncertain(err), replacement); e != nil {
 			b.referenceFailure()
 		}
+		b.recordLetterReceipt(key, r, ids, msg, err)
 		if err != nil {
 			return b.letterFailure(err), err
 		}
 		return b.local("Edited the original message in place.", "已原地更新, 没有另发消息."), nil
 	}
-	msg, err := b.tg.SendLetter(ctx, key.chat, key.thread, html, letterEffects[r.Effect], photos)
+	msg, err := b.tg.SendLetter(ctx, key.chat, key.thread, html, telegram.EffectID(r.Effect), photos)
+	b.recordLetterReceipt(key, r, ids, msg, err)
 	b.qualityDirect(key, err)
 	if err != nil {
 		return b.letterFailure(err), err
 	}
 	b.recordDirectReference(key, msg, "assistant_text")
+	if e := b.db.SaveLetter(b.bot.ID, key.chat, key.thread, msg.MessageID, letterBody(blocks)); e != nil {
+		b.referenceFailure()
+	}
 	return "", nil
 }
 

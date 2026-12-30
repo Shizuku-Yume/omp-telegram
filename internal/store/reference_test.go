@@ -78,7 +78,7 @@ INSERT INTO personal_references(bot,chat,thread,message_id,kind,created_at,token
 			t.Fatalf("wrong direct target: %d", id)
 		}
 		deny(21, 7, 11, "direct")
-		requireStoreOK(t, s.FinishPersonalEdit(ctx, 21, 7, 11, id, edited))
+		requireStoreOK(t, s.FinishPersonalEdit(ctx, 21, 7, 11, id, edited, nil))
 	}
 }
 
@@ -110,7 +110,13 @@ VALUES(1,7,11,'original','done',101,1,1)`)
 				requireStoreOK(t, s.Close())
 				s = openTestStore(t, dir)
 			} else {
-				requireStoreOK(t, s.FinishPersonalEdit(ctx, 21, 7, 11, id, outcome == "confirmed"))
+				updated := "edited version"
+				requireStoreOK(t, s.FinishPersonalEdit(ctx, 21, 7, 11, id, outcome == "confirmed", &updated))
+				matches, e := s.FindReferences(ctx, 21, 7, 11, "text", updated)
+				requireStoreOK(t, e)
+				if (len(matches) == 1) != (outcome == "confirmed") || len(matches) == 1 && matches[0].Ref != token {
+					t.Fatalf("edit search mismatch: %v", matches)
+				}
 			}
 			refs, err = s.FindReferences(ctx, 21, 7, 11, "text", "original")
 			requireStoreOK(t, err)

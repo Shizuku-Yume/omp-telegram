@@ -33,6 +33,7 @@ import (
 )
 
 type Bridge struct {
+	recentAlbums         albumRecall
 	cfg                  config.Config
 	version              string
 	db                   *store.Store
@@ -141,6 +142,7 @@ func updateSender(u telegram.Update) (*telegram.Message, int64) {
 }
 
 type queued struct {
+	photoSteer      *deferredSteer
 	received        time.Time
 	referenceIDs    []int64
 	id              int64
@@ -880,14 +882,16 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 			}
 			for _, u := range updates {
 				var err error
-				if u.MessageReaction != nil {
+				if u.EditedMessage != nil {
+					err = b.acceptOwnerEdit(u)
+				} else if u.MessageReaction != nil {
 					err = b.acceptReaction(u)
 				} else if b.authorizedTarget(u) == nil {
 					err = db.AcceptIgnored(u.UpdateID)
 				} else {
 					if u.Message != nil {
 						normalizeRichInput(u.Message, false)
-						normalizeRichInput(u.Message.ReplyToMessage, true)
+						b.normalizeReply(ctx, u.Message)
 					} else if u.CallbackQuery != nil {
 						u.CallbackQuery.Message.RichMessage = nil
 					}
@@ -974,7 +978,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 			if delivered[in.ID] {
 				continue
 			}
-			var u telegram.Update
+			var u burstUpdate
 			if json.Unmarshal(in.Raw, &u) != nil {
 				if err = db.Mark(in.ID, "ignored"); err != nil {
 					b.storeLog.Error("input state persistence failed", "event", "inbox_state_write_failed")
@@ -982,7 +986,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				}
 				continue
 			}
-			m := b.authorizedTarget(u)
+			m := b.authorizedTarget(u.Update)
 			if m == nil {
 				if err = db.Mark(in.ID, "ignored"); err != nil {
 					b.storeLog.Error("input state persistence failed", "event", "inbox_state_write_failed")
@@ -1026,7 +1030,7 @@ func Run(ctx context.Context, cfg config.Config, db *store.Store, logs *logging.
 				w = b.launchWorker(ctx, key, binding, false, nil)
 				workers[key] = w
 			}
-			input := incoming{id: in.ID, msg: m, callback: u.CallbackQuery, widget: u.WidgetQuery, received: b.qualityReceipt(in.ID)}
+			input := incoming{id: in.ID, msg: m, callback: u.CallbackQuery, widget: u.WidgetQuery, received: b.qualityReceipt(in.ID), referenceIDs: u.Fragments}
 			if u.Stopped != nil {
 				input.stopDraft = u.Stopped.DraftID
 			}
@@ -1366,6 +1370,10 @@ func (b *Bridge) deliver(ctx context.Context) error {
 				slog.String("kind", o.Kind), slog.Int64("attempt_count", o.AttemptCount), slog.Int64("server_retry_count", o.ServerRetryCount), slog.Int("api_code", apiCode))
 		}
 		b.qualityDelivery(target{o.Chat, o.Thread}, state)
+		if o.AssistantBody || o.Kind != "text" {
+			outcome := map[store.OutboxState]string{store.OutboxDone: "confirmed", store.OutboxUncertain: "uncertain", store.OutboxFailed: "rejected"}[state]
+			b.receipt(target{o.Chat, o.Thread}, store.DeliveryReceipt{ID: message.MessageID, Action: o.Kind, Status: outcome, Format: message.WireFormat})
+		}
 		if clearBtwKeyboard {
 			// Cleanup is best-effort and must not change the persisted send result.
 			cleanupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -3869,6 +3877,7 @@ func (w *worker) handle(in incoming) {
 			return
 		}
 		w.queueMedia(in)
+		w.trackPhotoSteer(in)
 		return
 	}
 	text := strings.TrimSpace(in.msg.Text)
@@ -4346,6 +4355,7 @@ func (w *worker) dispatch() {
 }
 
 func (w *worker) sendRootPrompt(client *omp.Client, q queued, admission *goalCommand, through uint64) {
+	q = w.withOwnerEdits(q, client.FrameLimit())
 	fields := map[string]any{"message": w.withReactionContext(q, client.FrameLimit())}
 	if len(q.images) > 0 {
 		fields["images"] = q.images
@@ -5231,8 +5241,10 @@ func (w *worker) finishTerminal(e rpcEvent) {
 func (w *worker) finishConfirmedReply() {
 	switch {
 	case w.hasAssistantBody():
+		w.queueUnsentPersonalSteers()
 		w.finishReplyWithStatus(false)
 	case w.assistantDelivery.socialSent || w.assistantDelivery.attachments > 0:
+		w.queueUnsentPersonalSteers()
 		// Social replies are acknowledged inline. Queued attachments settle in the outbox.
 		w.finishResult(true)
 	default:

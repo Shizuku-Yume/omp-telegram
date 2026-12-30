@@ -3,6 +3,7 @@ package bridge
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -56,22 +57,42 @@ func normalizeRecording(m *telegram.Message) bool {
 }
 
 func (w *worker) quotedMediaPrompt(m *telegram.Message) bool {
-	if m == nil || m.ReplyToMessage == nil || m.MediaGroupID != "" {
+	if m == nil || m.MediaGroupID != "" || m.ExternalReply != nil {
 		return false
 	}
 	text := strings.TrimSpace(m.Text)
-	return text != "" && !strings.HasPrefix(text, "/") && w.companionInput(m) && w.quotedAttachment(m) != nil
+	if text == "" || strings.HasPrefix(text, "/") {
+		return false
+	}
+	if m.ReplyToMessage == nil {
+		n := recentPictureNumber(text)
+		if n == 0 || m.Quote != nil || !w.companionInput(m) || len(w.albums) != 0 {
+			return false
+		}
+		for _, q := range w.queue {
+			if q.album || q.preparing || q.directory != "" {
+				return false
+			}
+		}
+		// Enrich this in-memory prompt only, never the stored owner message.
+		m.ReplyToMessage = w.recentPicture(w.ctx, m, n)
+		return m.ReplyToMessage != nil
+	}
+	return w.companionInput(m) && w.quotedAttachment(m) != nil
 }
 
-// Trust only a direct Telegram reply from the owner to their own or this
-// bot's message. A quote, external origin, filename or ref alone is not a file.
+// Check both direct replies and resolved album members before download.
+// A quote, external origin, filename or ref alone is not a file.
 func (w *worker) quotedAttachment(m *telegram.Message) *telegram.Message {
 	if m == nil || m.ExternalReply != nil || m.ReplyToMessage == nil {
 		return nil
 	}
 	r := *m.ReplyToMessage
 	if r.MessageID <= 0 || r.MessageID >= m.MessageID || r.Chat.Type != "private" || r.Chat.ID != w.key.chat || r.MessageThreadID != w.key.thread ||
-		r.From == nil || r.HasProtectedContent || r.WebAppData != nil || r.ExternalReply != nil || !r.HasAttachment() || r.Voice != nil || !normalizeRecording(&r) {
+		r.From == nil || r.HasProtectedContent || r.WebAppData != nil || r.ExternalReply != nil || !r.HasAttachment() || !normalizeRecording(&r) {
+		return nil
+	}
+	if r.Voice != nil && !media.CompanionVoice(r, w.b.cfg.SpeechCommand) {
 		return nil
 	}
 	if r.From.IsBot && (w.b.bot.ID <= 0 || r.From.ID != w.b.bot.ID) || !r.From.IsBot && r.From.ID != w.key.chat {
@@ -97,6 +118,31 @@ func (w *worker) companionMedia(members []telegram.Message) *media.Companion {
 		c.Quoted = []telegram.Message{*r}
 	}
 	return c
+}
+
+func (w *worker) replyMedia(ctx context.Context, members []telegram.Message, anchor telegram.Message) ([]telegram.Message, string) {
+	if anchor.MediaGroupID == "" {
+		return []telegram.Message{anchor}, ""
+	}
+	current := albumReply(members)
+	if current != nil {
+		if n := pictureNumber(current.Text); n != 0 {
+			if photo := w.recentPicture(ctx, current, n); photo != nil {
+				return []telegram.Message{*photo}, fmt.Sprintf("以下引用附件对应原相册第 %d 张。\n", n)
+			}
+			return nil, "无法核实所指图片在原相册中的顺序, 请核对原图。"
+		}
+		if current.Quote != nil {
+			return []telegram.Message{anchor}, ""
+		}
+	}
+	album := w.quotedAlbum(ctx, anchor)
+	for i, item := range album {
+		if len(album) > 1 && item.MessageID == anchor.MessageID {
+			return album, fmt.Sprintf("直接回复的是下列引用附件中的第 %d 项, 列表不一定包含整个相册。\n", i+1)
+		}
+	}
+	return album, ""
 }
 
 // Expand only an admitted owner album whose anchor is still present in the

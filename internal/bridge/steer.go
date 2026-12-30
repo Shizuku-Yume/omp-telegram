@@ -6,9 +6,11 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"omp-telegram/internal/i18n"
+	"omp-telegram/internal/media"
 	"omp-telegram/internal/omp"
 	"omp-telegram/internal/store"
 )
@@ -18,6 +20,12 @@ const goalSteerReceiptGrace = time.Second
 type steerRequest struct {
 	inboxID, rootID, generation int64
 	turn, clientID, admission   uint64
+	photo                       *steerPhoto
+}
+
+type steerPhoto struct {
+	directory    string
+	referenceIDs []int64
 }
 
 type deferredSteer struct {
@@ -84,7 +92,10 @@ func (f *steerFence) goalSteeringClosed() bool {
 
 func (w *worker) routePrompt(in incoming, text string) {
 	w.requeueClosedGoalSteers()
-	if w.canSteer() {
+	// Do not send a photo's follow-on text to an earlier root while the
+	// image waits in the queue. Explicit /followup has no such barrier.
+	behindPhoto := len(w.queue) != 0 && w.queue[0].photoSteer != nil && w.personalInput(in.msg) && plainOwnerMessage(in)
+	if !behindPhoto && w.canSteer() {
 		w.steer(in, text)
 		return
 	}
@@ -109,17 +120,64 @@ func (w *worker) steer(in incoming, text string) {
 		return
 	}
 	if w.steeringBlocked() || len(w.deferredSteers) != 0 {
-		catalog := client.CommandCatalog()
-		w.deferredSteers = append(w.deferredSteers, deferredSteer{
-			input: in, prompt: prompt, text: text, epoch: catalog.Epoch, session: w.sessionID,
-			owner: steerRequest{rootID: w.active, generation: w.binding.Generation, turn: w.turn, clientID: client.ID()},
-		})
+		request := w.captureSteer(in)
+		request.prompt, request.text = prompt, text
+		w.deferredSteers = append(w.deferredSteers, request)
 		return
 	}
 	w.submitSteer(in, prompt)
 }
 
 func (w *worker) submitSteer(in incoming, prompt string) {
+	w.submitSteerPrompt(in, prompt, nil)
+}
+
+func (w *worker) captureSteer(in incoming) deferredSteer {
+	return deferredSteer{
+		input: in, epoch: w.client.CommandCatalog().Epoch, session: w.sessionID,
+		owner: steerRequest{rootID: w.active, generation: w.binding.Generation, turn: w.turn, clientID: w.client.ID()},
+	}
+}
+
+func (w *worker) steerSessionCurrent(r deferredSteer) bool {
+	catalog := w.client.CommandCatalog()
+	return w.sessionID == r.session && catalog.Epoch == r.epoch && catalog.SessionID == r.session
+}
+
+func (w *worker) ordinaryPersonalRoot() bool {
+	return w.personal() && w.owner == w.key.chat && w.activeInputKind == queuedPrompt &&
+		!w.managedRun() && !w.research.root && w.controlOp != controlAbort
+}
+
+// A photo is always prepared in its normal queue slot. It can join the live
+// answer only if preparation finishes before that same turn crosses a fence.
+func (w *worker) trackPhotoSteer(in incoming) {
+	if len(w.queue) != 1 || !w.ordinaryPersonalRoot() || !w.personalInput(in.msg) || !plainOwnerMessage(in) ||
+		!plainPhoto(in.msg) || !w.canSteer() || w.hasRuntimeConfirmation() || w.steerFence.terminalSeen || w.replyStatus.pending != nil {
+		return
+	}
+	request := w.captureSteer(in)
+	w.queue[0].photoSteer = &request
+}
+
+func (w *worker) tryPhotoSteer(index int) {
+	q := &w.queue[index]
+	r := q.photoSteer
+	if r == nil {
+		return
+	}
+	if len(w.queue) != 1 || !w.currentSteer(r.owner) || !w.steerSessionCurrent(*r) || !w.ordinaryPersonalRoot() ||
+		!w.canSteer() || w.hasRuntimeConfirmation() || w.steeringBlocked() || w.pendingSubmission != nil ||
+		w.steerFence.terminalSeen || w.replyStatus.pending != nil || w.controlInProgress() || w.sessionOperationActive() {
+		return
+	}
+	if count, ok := promptInlineCount(q.text, q.images, w.client.FrameLimit()-len(`,"streamingBehavior":"steer"`)); !ok || count != len(q.images) {
+		return
+	}
+	w.submitSteerPrompt(r.input, q.text, q)
+}
+
+func (w *worker) submitSteerPrompt(in incoming, prompt string, photo *queued) {
 	if managedCommand(prompt, w.b.bot.Username) {
 		w.mark(in.id, store.InboxCancelled)
 		w.say(w.tr(i18n.Msg.ManagedDirect))
@@ -132,6 +190,17 @@ func (w *worker) submitSteer(in incoming, prompt string) {
 		w.cancel()
 		return
 	}
+	var images []media.Image
+	var attachment *steerPhoto
+	if photo == nil {
+		prompt = w.withSteerEdits(in, prompt, client.FrameLimit())
+	} else {
+		prompt = w.withOwnerEdits(*photo, client.FrameLimit()-len(`,"streamingBehavior":"steer"`)).text
+		images = photo.images
+		attachment = &steerPhoto{directory: photo.directory, referenceIDs: photo.referenceIDs}
+		*photo = queued{}
+		w.queue = nil // tryPhotoSteer requires the only queue slot.
+	}
 	w.supersedePreview(in.msg.MessageID)
 	w.steerFence.active = true
 	w.steerFence.settled = false
@@ -143,10 +212,15 @@ func (w *worker) submitSteer(in incoming, prompt string) {
 		w.steers = make(map[string]steerRequest)
 	}
 	request := steerRequest{inboxID: in.id, rootID: w.active, generation: w.binding.Generation, turn: w.turn, clientID: client.ID(), admission: w.steerFence.admission}
+	request.photo = attachment
 	w.steers[id] = request
 	w.log.LogAttrs(context.Background(), slog.LevelInfo, "steer submitted", slog.String("event", "steer_submit"), slog.Int64("inbox_id", in.id), slog.Int64("root_inbox_id", w.active), slog.Bool("request_id_valid", true), slog.Int64("generation", w.binding.Generation), slog.Uint64("turn", w.turn), slog.Uint64("client_id", client.ID()))
 	w.startOperation("steer", client, func(ctx context.Context) (json.RawMessage, error) {
-		return client.CallWithID(ctx, id, "prompt", map[string]any{"message": prompt, "streamingBehavior": "steer"})
+		fields := map[string]any{"message": prompt, "streamingBehavior": "steer"}
+		if len(images) != 0 {
+			fields["images"] = images
+		}
+		return client.CallWithID(ctx, id, "prompt", fields)
 	}, w.active, "", id)
 }
 
@@ -179,23 +253,44 @@ func (w *worker) requeueClosedGoalSteers() {
 			w.mark(request.input.id, store.InboxCancelled)
 			continue
 		}
-		in := request.input
-		// The inbox ID orders admission across both queues, including explicit
-		// follow-ups queued while this text was waiting to steer. It is still
-		// pending, so do not check capacity again or format the reply twice.
-		at := len(w.queue)
-		for i, q := range w.queue {
-			if q.id > in.id {
-				at = i
-				break
-			}
-		}
-		w.queue = slices.Insert(w.queue, at, queued{
-			id: in.id, user: in.msg.From.ID, replyTo: in.msg.MessageID,
-			text: request.prompt, displayText: request.text,
-		})
+		w.queueDeferredSteer(request)
 	}
 	w.deferredSteers = nil
+}
+
+// A confirmed answer can win the race against reader-ahead guidance. Only
+// pending, never-submitted owner input can become the next ordinary prompt.
+func (w *worker) queueUnsentPersonalSteers() {
+	if len(w.deferredSteers) == 0 || !w.ordinaryPersonalRoot() {
+		return
+	}
+	remaining := w.deferredSteers[:0]
+	for _, r := range w.deferredSteers {
+		if !r.retry && w.currentSteer(r.owner) && w.steerSessionCurrent(r) && w.personalInput(r.input.msg) &&
+			!strings.HasPrefix(strings.TrimSpace(r.text), "/") {
+			w.queueDeferredSteer(r)
+		} else {
+			remaining = append(remaining, r)
+		}
+	}
+	w.deferredSteers = remaining
+}
+
+func (w *worker) queueDeferredSteer(request deferredSteer) {
+	in := request.input
+	// Preserve admission order with explicit follow-ups without consuming
+	// another queue slot or formatting quoted context a second time.
+	at := len(w.queue)
+	for i, q := range w.queue {
+		if q.id > in.id {
+			at = i
+			break
+		}
+	}
+	w.queue = slices.Insert(w.queue, at, queued{
+		id: in.id, user: in.msg.From.ID, replyTo: in.msg.MessageID,
+		text: request.prompt, displayText: request.text, received: in.received, referenceIDs: in.referenceIDs,
+	})
 }
 
 // Only a busy retry of the very same inbox can advance guidance to a new
@@ -238,11 +333,7 @@ func (w *worker) dispatchDeferredSteers() {
 			}
 		}
 		ownerCurrent := w.currentSteer(request.owner)
-		current := ownerCurrent
-		if current {
-			catalog := w.client.CommandCatalog()
-			current = w.sessionID == request.session && catalog.Epoch == request.epoch && catalog.SessionID == request.session
-		}
+		current := ownerCurrent && w.steerSessionCurrent(request)
 		if current && w.steeringBlocked() {
 			return
 		}
@@ -284,8 +375,16 @@ func (w *worker) finishSteer(id string, state store.InboxState) bool {
 		w.cancel()
 		return false
 	}
+	if r.photo != nil {
+		w.b.finishIncoming(r.photo.directory, w.mediaTaskLogger(r.inboxID))
+	}
 	if state == store.InboxDone && w.personal() {
-		w.admitReference(r.inboxID, state, false)
+		w.admitReference(r.inboxID, state, r.photo != nil && len(r.photo.referenceIDs) > 0)
+		if r.photo != nil {
+			for _, fragment := range r.photo.referenceIDs {
+				w.admitReference(fragment, state, false)
+			}
+		}
 	}
 	delete(w.steers, id)
 	w.log.LogAttrs(context.Background(), slog.LevelInfo, "steer completed", slog.String("event", "steer_complete"), slog.String("result", string(state)), slog.Int64("inbox_id", r.inboxID), slog.Int64("root_inbox_id", r.rootID), slog.Int64("generation", r.generation), slog.Uint64("turn", r.turn), slog.Uint64("client_id", r.clientID))
@@ -640,6 +739,9 @@ func (w *worker) settleOutstandingSteers() bool {
 			w.b.fail(err)
 			w.cancel()
 			return false
+		}
+		if r.photo != nil {
+			w.b.finishIncoming(r.photo.directory, w.mediaTaskLogger(r.inboxID))
 		}
 		delete(w.steers, id)
 		w.log.LogAttrs(context.Background(), slog.LevelInfo, "steer completed", slog.String("event", "steer_complete"), slog.String("result", "uncertain"), slog.Int64("inbox_id", r.inboxID), slog.Int64("root_inbox_id", r.rootID), slog.Int64("generation", r.generation), slog.Uint64("turn", r.turn), slog.Uint64("client_id", r.clientID))

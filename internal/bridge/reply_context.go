@@ -3,6 +3,8 @@ package bridge
 import (
 	"fmt"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"omp-telegram/internal/telegram"
 )
@@ -18,6 +20,7 @@ const (
 	replyContextKindText        = "text"
 	replyContextKindPhoto       = "photo"
 	replyContextKindVideo       = "video"
+	replyContextKindVoice       = "voice"
 	replyContextKindDocument    = "document"
 	replyContextKindUnsupported = "unsupported"
 )
@@ -28,6 +31,7 @@ type ReplyContext struct {
 	Text      string
 	MediaName string
 	Truncated bool
+	excerpt   string
 }
 
 func extractReplyContext(message *telegram.Message) ReplyContext {
@@ -56,6 +60,14 @@ func extractReplyContext(message *telegram.Message) ReplyContext {
 	case quote != "":
 		ctx.Kind = replyContextKindQuote
 		ctx.Text = quote
+		if reply != nil && message.Chat.Type == "private" && !reply.HasProtectedContent && message.ExternalReply == nil &&
+			message.Chat == reply.Chat && message.MessageThreadID == reply.MessageThreadID {
+			source := replyText
+			if source == "" {
+				source = caption
+			}
+			ctx.excerpt = quoteExcerpt(source, *message.Quote)
+		}
 	case reply == nil:
 		return ReplyContext{}
 	case replyText != "":
@@ -70,6 +82,9 @@ func extractReplyContext(message *telegram.Message) ReplyContext {
 		ctx.Text = caption
 	case reply.VideoNote != nil:
 		ctx.Kind = replyContextKindVideo
+		ctx.Text = caption
+	case reply.Voice != nil:
+		ctx.Kind = replyContextKindVoice
 		ctx.Text = caption
 	case reply.Audio != nil:
 		ctx.Kind = replyContextKindDocument
@@ -89,6 +104,41 @@ func extractReplyContext(message *telegram.Message) ReplyContext {
 	return ctx
 }
 
+// Telegram offsets count UTF-16 units. Flattening rich blocks can shift
+// offsets, so fall back only to a unique literal occurrence, never a guess.
+func quoteExcerpt(source string, quote telegram.TextQuote) string {
+	if source == "" || source == quote.Text || quote.Text == "" {
+		return ""
+	}
+	start := -1
+	remaining := quote.Position
+	for i, r := range source {
+		if remaining <= 0 {
+			if remaining == 0 && strings.HasPrefix(source[i:], quote.Text) {
+				start = i
+			}
+			break
+		}
+		remaining -= utf16.RuneLen(r)
+	}
+	if start < 0 {
+		start = strings.Index(source, quote.Text)
+		if start < 0 || start != strings.LastIndex(source, quote.Text) {
+			return ""
+		}
+	}
+	end := start + len(quote.Text)
+	for n := 0; start > 0 && n < 240; n++ {
+		_, size := utf8.DecodeLastRuneInString(source[:start])
+		start -= size
+	}
+	for n := 0; end < len(source) && n < 240; n++ {
+		_, size := utf8.DecodeRuneInString(source[end:])
+		end += size
+	}
+	return source[start:end]
+}
+
 func formatReplyContext(ctx ReplyContext) string {
 	body := replyContextBody(ctx)
 	if body == "" {
@@ -104,6 +154,14 @@ func preparePromptText(message *telegram.Message, current string) string {
 
 func prepareMediaPrompt(message *telegram.Message, current, quoted string) string {
 	context := formatReplyContext(extractReplyContext(message))
+	if quoted == "" && message != nil && message.Chat.Type == "private" {
+		if r := message.ReplyToMessage; r != nil && r.HasAttachment() {
+			quoted = "未附上引用的原始媒体, 不要推测其内容。"
+		} else if context == "" && message.From != nil && !message.From.IsBot && message.From.ID == message.Chat.ID &&
+			!message.HasAttachment() && !strings.HasPrefix(strings.TrimSpace(message.Text), "/") && recentPictureNumber(message.Text) != 0 {
+			return "[Telegram: 无法确认所指的近期相册图片, 请核对原图。]\n\n" + currentMessageTag + "\n" + current
+		}
+	}
 	if quoted != "" && context != "" {
 		context = strings.TrimSuffix(context, replyContextEnd) + escapeReplyContextField(quoted) + "\n" + replyContextEnd
 	}
@@ -132,7 +190,11 @@ func replyContextBody(ctx ReplyContext) string {
 	text := escapeReplyContextField(ctx.Text)
 	switch ctx.Kind {
 	case replyContextKindQuote:
-		return "Quote:\n" + text
+		body := "Quote:\n" + text
+		if ctx.excerpt != "" {
+			body += "\nSurrounding excerpt:\n" + escapeReplyContextField(ctx.excerpt)
+		}
+		return body
 	case replyContextKindText:
 		return "Message:\n" + text
 	case replyContextKindPhoto:
@@ -141,10 +203,12 @@ func replyContextBody(ctx ReplyContext) string {
 			body += "\nCaption:\n" + text
 		}
 		return body
-	case replyContextKindDocument, replyContextKindVideo:
+	case replyContextKindDocument, replyContextKindVideo, replyContextKindVoice:
 		label := "Document"
 		if ctx.Kind == replyContextKindVideo {
 			label = "Video"
+		} else if ctx.Kind == replyContextKindVoice {
+			label = "Voice note"
 		}
 		name := strings.TrimSpace(ctx.MediaName)
 		if name != "" {

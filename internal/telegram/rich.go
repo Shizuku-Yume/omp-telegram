@@ -96,7 +96,9 @@ func (c *Client) SendRich(ctx context.Context, chatID, threadID int64, text stri
 	options.Header = h.plainHeader()
 	rich := renderRich(h, text)
 	if rich == nil {
-		return c.Send(ctx, chatID, threadID, text, options)
+		m, err := c.Send(ctx, chatID, threadID, text, options)
+		m.WireFormat = "text"
+		return m, err
 	}
 	message, err := sendWithReplyFallback(c.logger, chatID, threadID, options, func(opts SendOptions) (Message, error) {
 		// A deleted reply target must stay dropped if we later downgrade.
@@ -121,8 +123,11 @@ func (c *Client) SendRich(ctx context.Context, chatID, threadID int64, text stri
 		return message, err
 	})
 	if richRejected(err) {
-		return c.Send(ctx, chatID, threadID, text, options)
+		m, e := c.Send(ctx, chatID, threadID, text, options)
+		m.WireFormat = "rich_to_text"
+		return m, e
 	}
+	message.WireFormat = "rich"
 	return message, err
 }
 

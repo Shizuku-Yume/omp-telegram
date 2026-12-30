@@ -1,23 +1,60 @@
 package bridge
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 
 	"omp-telegram/internal/telegram"
 )
 
-// Preserve text when the user replies to a rich answer. A disclosure on a
-// bot answer is already in OMP's history; don't re-inject its trace as input.
+// Resolve only an actual, same-topic reply before discarding the rich payload.
+// Never let an external origin become a downloadable reply when routing
+// metadata is stripped before inbox persistence.
+func (b *Bridge) normalizeReply(ctx context.Context, m *telegram.Message) {
+	r := m.ReplyToMessage
+	if r == nil {
+		return
+	}
+	if m.ExternalReply != nil {
+		m.ReplyToMessage = nil
+		return
+	}
+	if !b.ownerContact(m) || m.HasProtectedContent || r.From == nil || !r.From.IsBot || b.bot.ID <= 0 || r.From.ID != b.bot.ID ||
+		r.Chat != m.Chat || r.MessageThreadID != m.MessageThreadID || r.MessageID <= 0 || r.MessageID >= m.MessageID ||
+		r.HasProtectedContent || r.WebAppData != nil || r.ExternalReply != nil || r.HasAttachment() || b.db == nil {
+		normalizeRichInput(r, true)
+		return
+	}
+	wasRich := len(r.RichMessage) != 0
+	body := b.db.LetterContext(ctx, b.bot.ID, r.Chat.ID, r.MessageThreadID, r.MessageID)
+	// A spoiler-only letter has a confirmed, intentionally empty body.
+	known := body != "" || b.db.IsAuthoredLetter(ctx, b.bot.ID, r.Chat.ID, r.MessageThreadID, r.MessageID)
+	if known {
+		// The confirmed body contains no delivery header, trace or spoiler.
+		r.Text, r.Caption, r.RichMessage = body, "", nil
+	} else {
+		normalizeRichInput(r, true)
+	}
+	// A selection can itself be inside the discarded disclosure. Do not
+	// reintroduce such text through the independent TextQuote field.
+	if (wasRich || known) && m.Quote != nil && !strings.Contains(r.Text, m.Quote.Text) && !strings.Contains(r.Caption, m.Quote.Text) {
+		m.Quote = nil
+	}
+}
+
 func normalizeRichInput(m *telegram.Message, quoted bool) {
 	if m == nil || len(m.RichMessage) == 0 {
 		return
 	}
 	data := m.RichMessage
 	m.RichMessage = nil
-	if m.Text != "" {
+	botReply := quoted && m.From != nil && m.From.IsBot
+	if m.Text != "" && !botReply {
 		return
 	}
+	// A plain fallback beside rich blocks may also contain hidden text.
+	m.Text = ""
 	var body map[string]any
 	if json.Unmarshal(data, &body) != nil {
 		return
@@ -39,8 +76,12 @@ func normalizeRichInput(m *telegram.Message, quoted bool) {
 			switch v["type"] {
 			case "buttons", "button":
 				return
+			case "spoiler":
+				if botReply {
+					return
+				}
 			case "details":
-				if quoted && m.From != nil && m.From.IsBot {
+				if botReply {
 					return
 				}
 				appendText(v["summary"], "")

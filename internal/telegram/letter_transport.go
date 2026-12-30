@@ -9,6 +9,27 @@ import (
 	"strings"
 )
 
+// ChangePin always selects one exact private message; never unpin the latest implicitly.
+func (c *Client) ChangePin(ctx context.Context, chat, id int64, remove bool) error {
+	if chat <= 0 || id <= 0 {
+		return errors.New("invalid pin target")
+	}
+	fields := map[string]any{"chat_id": chat, "message_id": id}
+	method := "unpinChatMessage"
+	if !remove {
+		method = "pinChatMessage"
+		fields["disable_notification"] = true
+	}
+	var ok bool
+	if err := c.call(ctx, method, fields, &ok, false); err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("unconfirmed pin")
+	}
+	return nil
+}
+
 // SendLetter submits the complete rendered letter once, without a plain-text fallback.
 func (c *Client) SendLetter(ctx context.Context, chat, thread int64, html, effect string, photos []AlbumPart) (Message, error) {
 	fields := map[string]any{"chat_id": chat}
@@ -29,46 +50,89 @@ func (c *Client) SendLetter(ctx context.Context, chat, thread int64, html, effec
 }
 
 // EditLetter replaces a non-inline message, including all embedded media.
-func (c *Client) EditLetter(ctx context.Context, chat, messageID int64, html string, photos []AlbumPart) error {
+func (c *Client) EditLetter(ctx context.Context, chat, messageID int64, html string, photos []AlbumPart) (Message, error) {
 	fields := map[string]any{"chat_id": chat, "message_id": messageID}
 	var edited Message
 	if err := c.letter(ctx, "editMessageText", fields, html, photos, &edited); err != nil {
 		var api *APIError
 		if !DeliveryUncertain(err) && errors.As(err, &api) && api.Code == http.StatusBadRequest && strings.Contains(strings.ToLower(api.Description), "message is not modified") {
-			return nil
+			return Message{MessageID: messageID, Chat: Chat{ID: chat}}, nil
 		}
-		return letterError(err)
+		return Message{}, letterError(err)
 	}
 	if edited.Chat.ID != chat || edited.MessageID != messageID {
-		return deliveryFailure(errors.New("telegram: unverified letter edit"), true)
+		return Message{}, deliveryFailure(errors.New("telegram: unverified letter edit"), true)
 	}
-	return nil
+	return edited, nil
 }
 
 func (c *Client) letter(ctx context.Context, method string, fields map[string]any, html string, photos []AlbumPart, result *Message) error {
-	rich := map[string]any{"html": html}
+	if len(photos) > 10 {
+		return deliveryFailure(errors.New("telegram: too many letter photos"), false)
+	}
+	rich := letterPayload(html, len(photos))
 	if len(photos) == 0 {
 		fields["rich_message"] = rich
 		return c.call(ctx, method, fields, result, false)
 	}
-	if len(photos) > 50 {
-		return deliveryFailure(errors.New("telegram: too many letter photos"), false)
-	}
-	media := make([]map[string]any, len(photos))
-	for i, part := range photos {
+	for _, part := range photos {
 		if part.Kind != "photo" || part.Name == "" {
 			return deliveryFailure(errors.New("telegram: invalid letter photo"), false)
 		}
-		id := "p" + strconv.Itoa(i)
-		media[i] = map[string]any{"id": id, "media": map[string]string{"type": "photo", "media": "attach://" + id}}
 	}
-	rich["media"] = media
 	encoded, err := json.Marshal(rich)
 	if err != nil {
 		return deliveryFailure(errors.New("telegram: cannot encode letter"), false)
 	}
 	fields["rich_message"] = string(encoded)
 	return c.uploadParts(ctx, method, fields, "p", photos, result)
+}
+
+func letterPayload(html string, photos int) map[string]any {
+	rich := map[string]any{"html": html}
+	if photos > 0 {
+		media := make([]map[string]any, photos)
+		for i := range photos {
+			id := "p" + strconv.Itoa(i)
+			media[i] = map[string]any{"id": id, "media": map[string]string{"type": "photo", "media": "attach://" + id}}
+		}
+		rich["media"] = media
+	}
+	return rich
+}
+
+// EffectID resolves the private-chat effect names shared by both send paths.
+func EffectID(name string) string {
+	return letterEffects[name]
+}
+
+var letterEffects = map[string]string{
+	"heart": "5159385139981059251", "party": "5046509860389126442", "fire": "5104841245755180586",
+	"thumbs_up": "5107584321108051014", "thumbs_down": "5104858069142078462", "poop": "5046589136895476101",
+}
+
+// LetterFields is the wire payload for the scheduler's separate delivery seal.
+// It does not read paths, accept credentials, choose destinations, or post.
+func LetterFields(blocks []LetterBlock, effect string) (map[string]any, error) {
+	html, err := LetterHTML(blocks)
+	if err != nil {
+		return nil, err
+	}
+	photos := 0
+	for _, block := range blocks {
+		if block.Kind == "photo" {
+			photos++
+		}
+	}
+	fields := map[string]any{"rich_message": letterPayload(html, photos)}
+	if effect != "" {
+		id := EffectID(effect)
+		if id == "" {
+			return nil, errors.New("telegram: invalid effect")
+		}
+		fields["message_effect_id"] = id
+	}
+	return fields, nil
 }
 
 // Telegram may quote private message contents in a rejection. Keep only metadata.

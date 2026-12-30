@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"omp-telegram/internal/logging"
 	"omp-telegram/internal/release"
 	"omp-telegram/internal/store"
+	"omp-telegram/internal/telegram"
 )
 
 var Version = "v0.18.2"
@@ -49,6 +52,23 @@ func main() {
 	os.Exit(run())
 }
 
+func renderLetter(src io.Reader, dst io.Writer) error {
+	var input struct {
+		Blocks []telegram.LetterBlock `json:"blocks"`
+		Effect string                 `json:"effect"`
+	}
+	dec := json.NewDecoder(io.LimitReader(src, 1<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("invalid letter")
+	}
+	payload, err := telegram.LetterFields(input.Blocks, input.Effect)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(dst).Encode(payload)
+}
+
 func run() int {
 	flag.Usage = func() {
 		fmt.Fprintln(flag.CommandLine.Output(), "Usage: omp-telegram [options]\n       omp-telegram update [vMAJOR.MINOR.PATCH]\n\nOptions:")
@@ -57,9 +77,17 @@ func run() int {
 	path := flag.String("config", "", "TOML configuration file (--config or -c; default: executable-adjacent config.toml, otherwise embedded defaults)")
 	flag.StringVar(path, "c", "", "short form of --config")
 	check := flag.Bool("check", false, "validate configuration without connecting (--check)")
+	letter := flag.Bool("render-letter", false, "encode a companion letter from stdin for delivery, without connecting")
 	version := flag.Bool("version", false, "show application version and exit")
 	flag.BoolVar(version, "v", false, "short form of --version")
 	flag.Parse()
+	if *letter {
+		if flag.NArg() != 0 || flag.NFlag() != 1 || renderLetter(os.Stdin, os.Stdout) != nil {
+			fmt.Fprintln(os.Stderr, "invalid letter")
+			return 2
+		}
+		return 0
+	}
 	if flag.Arg(0) == "update" {
 		if flag.NFlag() != 0 || flag.NArg() > 2 || flag.NArg() == 2 && !release.IsStable(flag.Arg(1)) {
 			fmt.Fprintln(os.Stderr, "Usage: omp-telegram update [vMAJOR.MINOR.PATCH]")

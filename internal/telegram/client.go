@@ -59,9 +59,12 @@ type ExternalReplyInfo struct {
 }
 
 type Message struct {
+	WireFormat          string             `json:"-"`
 	MessageID           int64              `json:"message_id"`
 	HasProtectedContent bool               `json:"has_protected_content,omitempty"`
 	Date                int64              `json:"date,omitempty"`
+	EditDate            int64              `json:"edit_date,omitempty"`
+	EffectID            string             `json:"effect_id,omitempty"`
 	MessageThreadID     int64              `json:"message_thread_id"`
 	From                *User              `json:"from"`
 	Chat                Chat               `json:"chat"`
@@ -139,6 +142,7 @@ type MessageGenerationStopped struct {
 }
 
 type Update struct {
+	EditedMessage   *Message                  `json:"edited_message,omitempty"`
 	MessageReaction *MessageReactionUpdated   `json:"message_reaction,omitempty"`
 	WidgetQuery     *WidgetQuery              `json:"widget_query,omitempty"`
 	Stopped         *MessageGenerationStopped `json:"stopped_message_generation,omitempty"`
@@ -388,7 +392,7 @@ func (c *Client) GetUpdates(ctx context.Context, offset int64, personal bool) ([
 	var updates []Update
 	allowed := []string{"message", "callback_query", "stopped_message_generation", "widget_query"}
 	if personal {
-		allowed = append(allowed, "message_reaction")
+		allowed = append(allowed, "message_reaction", "edited_message")
 	}
 	err := c.call(ctx, "getUpdates", map[string]any{
 		"offset": offset, "timeout": 30,

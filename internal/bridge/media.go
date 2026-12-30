@@ -180,7 +180,7 @@ func (w *worker) queueMedia(in incoming) {
 	if message.From != nil {
 		user = message.From.ID
 	}
-	w.queue = append(w.queue, queued{id: in.id, received: in.received, user: user, replyTo: message.MessageID, displayText: displayText, reply: &message, preparing: true, mediaGeneration: w.binding.Generation})
+	w.queue = append(w.queue, queued{id: in.id, received: in.received, user: user, replyTo: message.MessageID, displayText: displayText, reply: &message, referenceIDs: in.referenceIDs, preparing: true, mediaGeneration: w.binding.Generation})
 	w.startMediaPreparation(in.id, []telegram.Message{message}, false)
 }
 
@@ -519,9 +519,11 @@ func (w *worker) startMediaPreparation(id int64, messages []telegram.Message, al
 		case w.b.mediaSlots <- struct{}{}:
 			if companion != nil {
 				if len(companion.Quoted) == 1 {
-					companion.Quoted = w.quotedAlbum(ctx, companion.Quoted[0])
+					companion.Quoted, quoted = w.replyMedia(ctx, members, companion.Quoted[0])
 				}
-				prepared, quoted, err = companion.Prepare(ctx, w.b.tg, dataDir, members, album)
+				var evidence string
+				prepared, evidence, err = companion.Prepare(ctx, w.b.tg, dataDir, members, album)
+				quoted += evidence
 			} else if album {
 				prepared, err = media.PrepareAlbum(ctx, w.b.tg, dataDir, members)
 			} else if members[0].Voice != nil {
@@ -816,6 +818,9 @@ func (w *worker) preparedMedia(result mediaResult) {
 
 	if result.err != nil {
 		q := w.queue[index]
+		if w.recoverPhotoBurst(index, result) {
+			return
+		}
 		if q.album {
 			w.suppressAlbum(q.albumKey)
 		}
@@ -847,6 +852,7 @@ func (w *worker) preparedMedia(result mediaResult) {
 	q.images = result.input.Images
 	q.directory = result.input.Directory
 	q.cancel = nil
+	w.tryPhotoSteer(index)
 	if result.album {
 		result.logger.Info("album preparation finished", "event", "album_prepare", "inbox_id", result.id, "count", result.count, "result", "done")
 	}

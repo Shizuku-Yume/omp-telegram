@@ -14,6 +14,7 @@ import (
 
 	"omp-telegram/internal/media"
 	"omp-telegram/internal/omp"
+	"omp-telegram/internal/store"
 	"omp-telegram/internal/telegram"
 )
 
@@ -25,7 +26,7 @@ func (w *worker) telegramTools() []map[string]any {
 	if !w.personal() {
 		return telegramSendTools
 	}
-	actions := []string{"react", "find", "reply", "compose", "edit", "emojis"}
+	actions := []string{"react", "find", "reply", "compose", "edit", "emojis", "pin", "unpin", "receipts", "sequence"}
 	if w.b.cfg.SpeechCommand != "" {
 		actions = append(actions, "voice")
 	}
@@ -49,12 +50,41 @@ type socialRequest struct {
 // Validate again at the host boundary. Neither the chat nor the message ID
 // is ever taken from tool arguments.
 func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
-	if r.Ref != "" && r.Action != "react" && r.Action != "reply" && r.Action != "edit" || len(r.Ref) > 64 || r.Kind != "" && r.Action != "find" ||
+	if r.Ref != "" && r.Action != "react" && r.Action != "reply" && r.Action != "edit" && r.Action != "pin" && r.Action != "unpin" || len(r.Ref) > 64 || r.Kind != "" && r.Action != "find" ||
 		r.Blocks != nil && r.Action != "compose" && r.Action != "edit" || r.Effect != "" && r.Action != "compose" ||
-		(r.Path != "" || r.Items != nil) && r.Action != "album" && r.Action != "video_note" {
+		r.Path != "" && r.Action != "video_note" || r.Items != nil && r.Action != "album" && r.Action != "sequence" {
 		return b.local("Unexpected personal reply parameter.", "这个操作不接受这些参数.")
 	}
 	switch r.Action {
+	case "pin", "unpin":
+		if r.Ref == "" || r.Value != "" {
+			return b.local("Select a reference from find.", "请用 find 选择消息 ref.")
+		}
+	case "receipts":
+		if r.Value != "" {
+			return b.local("No value needed.", "不需要 value.")
+		}
+	case "sequence":
+		if r.Value != "" || len(r.Items) < 2 || len(r.Items) > 10 {
+			return b.local("Provide 2-10 items.", "请选择 2 到 10 项.")
+		}
+		for _, part := range r.Items {
+			if part.Kind == "photo" && part.Path != "" && utf16Length(part.Value) <= 1024 {
+				continue
+			}
+			if part.Path != "" || (part.Kind != "text" && part.Kind != "sticker" && part.Kind != "voice") || strings.TrimSpace(part.Value) == "" {
+				return b.local("Invalid sequence item.", "分条只支持文字、贴纸、语音和照片.")
+			}
+			if part.Kind == "text" {
+				if utf16Length(part.Value) > telegram.MaxMessageUTF16 {
+					return b.local("Text item too long.", "单条文字过长.")
+				}
+				continue
+			}
+			if problem := b.socialProblem(socialRequest{Action: part.Kind, Value: part.Value}, messageID); problem != "" {
+				return problem
+			}
+		}
 	case "compose", "edit":
 		if r.Action == "edit" && r.Ref == "" {
 			return b.local("Choose one of your own text replies using find.", "请用 find 选择同话题中自己发出的 assistant_text 的 ref.")
@@ -62,7 +92,7 @@ func (b *Bridge) socialProblem(r socialRequest, messageID int64) string {
 		if (r.Value == "") == (r.Blocks == nil) || r.Blocks != nil && (len(r.Blocks) == 0 || len(r.Blocks) > 64) {
 			return b.local("Provide text in value or 1-64 blocks, not both.", "只填 value 正文或 1 到 64 个 blocks, 两者选一.")
 		}
-		if r.Effect != "" && letterEffects[r.Effect] == "" {
+		if r.Effect != "" && telegram.EffectID(r.Effect) == "" {
 			return b.local("Choose a listed effect.", "请选择列表中的特效.")
 		}
 	case "emojis":
@@ -145,6 +175,7 @@ func (b *Bridge) sendSocial(ctx context.Context, key target, messageID int64, r 
 			return err
 		}
 		m, err := b.tg.SendVoice(ctx, key.chat, key.thread, file)
+		b.receipt(key, store.DeliveryReceipt{ID: m.MessageID, Action: r.Action, Status: deliveryState(err)})
 		b.qualityDirect(key, err)
 		if err == nil {
 			b.recordDirectReference(key, m, "assistant_file")
@@ -152,16 +183,21 @@ func (b *Bridge) sendSocial(ctx context.Context, key target, messageID int64, r 
 		return err
 	case "sticker":
 		m, err := b.tg.SendSticker(ctx, key.chat, key.thread, filepath.Join(b.cfg.StickerDir, r.Value+".webp"))
+		b.receipt(key, store.DeliveryReceipt{ID: m.MessageID, Action: r.Action, Status: deliveryState(err)})
 		b.qualityDirect(key, err)
 		if err == nil {
 			b.recordDirectReference(key, m, "assistant_sticker")
 		}
 		return err
-	case "reply":
-		m, err := b.tg.Send(ctx, key.chat, key.thread, r.Value, telegram.SendOptions{ReplyToMessageID: messageID, RequireReply: true})
+	case "reply", "text":
+		m, err := b.tg.SendRich(ctx, key.chat, key.thread, r.Value, telegram.SendOptions{ReplyToMessageID: messageID, RequireReply: r.Action == "reply"})
+		b.receipt(key, store.DeliveryReceipt{ID: m.MessageID, Action: r.Action, Status: deliveryState(err), Format: m.WireFormat})
 		b.qualityDirect(key, err)
 		if err == nil {
 			b.recordDirectReference(key, m, "assistant_text")
+			if e := b.db.SaveLetter(b.bot.ID, key.chat, key.thread, m.MessageID, r.Value); e != nil {
+				b.referenceFailure()
+			}
 		}
 		return err
 	case "react":
@@ -204,6 +240,16 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		return
 	}
 	b, key, messageID := w.b, w.key, w.activeReplyTo
+	if r.Action == "receipts" {
+		rows, err := b.db.Receipts(w.ctx, b.bot.ID, key.chat, key.thread)
+		if err != nil {
+			w.sendHostResult(client, event.ID, b.local("Receipts unavailable.", "暂时无法读取回执."), true)
+			return
+		}
+		data, _ := json.Marshal(rows)
+		w.sendHostResult(client, event.ID, string(data), false)
+		return
+	}
 	if r.Action == "find" {
 		refs, err := b.db.FindReferences(w.ctx, b.bot.ID, key.chat, key.thread, r.Kind, r.Value)
 		if err != nil {
@@ -214,7 +260,7 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		w.sendHostResult(client, event.ID, string(data), false)
 		return
 	}
-	if r.Ref != "" && r.Action != "edit" {
+	if r.Ref != "" && (r.Action == "react" || r.Action == "reply") {
 		id, err := b.db.ResolveReference(b.bot.ID, key.chat, key.thread, r.Ref)
 		if err != nil || id <= 0 {
 			w.sendHostResult(client, event.ID, b.local("Use a current reference from find in this topic.", "请使用本话题 find 查到的有效 ref."), true)
@@ -223,7 +269,7 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		messageID = id
 	}
 	timeout := 2 * time.Minute
-	if r.Action == "album" || r.Action == "video_note" || r.Action == "voice" || r.Blocks != nil {
+	if r.Action == "album" || r.Action == "video_note" || r.Action == "voice" || r.Action == "sequence" || r.Blocks != nil {
 		timeout = 10 * time.Minute
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, timeout)
@@ -237,6 +283,10 @@ func (w *worker) hostSocial(client *omp.Client, event rpcEvent) {
 		select {
 		case b.mediaSlots <- struct{}{}:
 			switch r.Action {
+			case "pin", "unpin":
+				result.notice, result.err = b.changePin(ctx, key, r)
+			case "sequence":
+				result.notice, result.err = b.sendSequence(ctx, key, workspace, r.Items)
 			case "compose", "edit", "emojis":
 				result.notice, result.err = b.deliverLetter(ctx, key, workspace, r)
 			case "album", "video_note":
@@ -261,6 +311,9 @@ func (w *worker) finishSocial(result sendResult) {
 	if result.err != nil {
 		if result.notice == "" {
 			result.notice = w.b.socialFailure()
+			if !telegram.DeliveryUncertain(result.err) {
+				result.notice = w.b.local("Telegram rejected this action. Check previous receipts; do not repeat the sequence.", "本次操作被拒绝, 请核对前面的回执, 不要重发整组.")
+			}
 		}
 		w.sendHostResult(result.client, result.id, result.notice, true)
 		return

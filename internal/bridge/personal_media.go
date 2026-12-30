@@ -12,19 +12,21 @@ import (
 	"time"
 
 	"omp-telegram/internal/media"
+	"omp-telegram/internal/store"
 	"omp-telegram/internal/telegram"
 )
 
 type personalItem struct {
-	Kind string `json:"kind"`
-	Path string `json:"path"`
+	Value string `json:"value"`
+	Kind  string `json:"kind"`
+	Path  string `json:"path"`
 }
 
 func (w *worker) personalMediaSchema(actions []string) map[string]any {
 	description := "仅在当前私聊话题操作. 平常直接说话就好, 默认不引用. 想强调某句话或接回前文时, 可以用 reply 发一条引用回复, value 是你要说的话. 不填 ref 引用本轮原消息; 引用旧消息用 find 返回的 ref. find 查近期消息, kind 筛类型, value 可填原文片段. react 用 value 给当前消息或 ref 加一个普通表情. voice 用 value 说 1-4000 字, 长稿自动分段. stickers 列名称, sticker 用 value 发一张. album 用 items 一次发 2-10 个工作区图片或视频, value 为整组说明. video_note 用 path 发 60 秒内正方形 H.264 MP4, 可先用 personal_media 制作. 私人原件不直发, 可用 personal_media export 选择摘录或媒体后再发副本. 已发送不复述, 未确认不重发."
 	return map[string]any{
 		"name": socialTool, "label": "Telegram 私聊", "loadMode": "essential",
-		"description": description + " compose 发一条独立图文, 可加 effect. edit 用 find 返回的同话题 assistant_text 的 ref 替换自己消息的全部内容, 不另发. 两者都只填 value (Markdown) 或 blocks. emojis 查看自定义表情 ID 和替代符, 不代表已获发送权限. 隐藏文字用 spoiler 块, 不要在草稿复述.",
+		"description": description + " compose 发一条独立图文, 可加 effect. edit 用 find 的 assistant_text ref 原地替换自己的整条消息. 两者填 value 或 blocks. emojis 查候选, receipts 看本话题实发结果、格式降级、特效和表情是否在回包出现, 不代表已读. 隐藏文字用 spoiler, 不在草稿复述. sequence 用 items 顺序发多条, 失败不重发整组. pin 用 ref 置顶自己的消息, unpin 只撤自己置顶的.",
 		"parameters": map[string]any{"type": "object", "properties": map[string]any{
 			"action": map[string]any{"type": "string", "enum": append(actions, "album", "video_note")},
 			"effect": map[string]any{"type": "string", "enum": []string{"heart", "party", "fire", "thumbs_up", "thumbs_down", "poop"}},
@@ -42,8 +44,8 @@ func (w *worker) personalMediaSchema(actions []string) map[string]any {
 			"kind":  map[string]any{"type": "string", "enum": []string{"text", "image", "file", "sticker"}},
 			"path":  map[string]any{"type": "string"},
 			"items": map[string]any{"type": "array", "minItems": 2, "maxItems": 10, "items": map[string]any{
-				"type": "object", "required": []string{"kind", "path"}, "additionalProperties": false,
-				"properties": map[string]any{"path": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"photo", "video"}}},
+				"type": "object", "required": []string{"kind"}, "additionalProperties": false,
+				"properties": map[string]any{"path": map[string]any{"type": "string"}, "kind": map[string]any{"type": "string", "enum": []string{"photo", "video", "text", "voice", "sticker"}}, "value": map[string]any{"type": "string", "description": "仅 sequence: 文字、语音稿、贴纸名或照片图注. 照片另填 path. album 仅 photo/video."}},
 			}},
 		}, "required": []string{"action"}, "additionalProperties": false},
 	}
@@ -60,7 +62,7 @@ func (b *Bridge) personalMediaProblem(r socialRequest) string {
 		return b.local("Provide 2-10 files and at most 1024 caption units.", "请选择 2-10 项, 说明至多 1024 个 UTF-16 单位.")
 	}
 	for _, item := range r.Items {
-		if item.Kind != "photo" && item.Kind != "video" || item.Path == "" {
+		if item.Kind != "photo" && item.Kind != "video" || item.Path == "" || item.Value != "" {
 			return b.local("Each album item needs a photo or video path.", "请为每项提供图片或视频路径.")
 		}
 	}
@@ -164,6 +166,7 @@ func (b *Bridge) sendPersonalMedia(ctx context.Context, key target, workspace st
 			return errors.New("incompatible video note")
 		}
 		message, err := b.tg.SendVideoNote(ctx, key.chat, key.thread, files[0].Path)
+		b.receipt(key, store.DeliveryReceipt{ID: message.MessageID, Action: r.Action, Status: deliveryState(err)})
 		b.qualityDirect(key, err)
 		if err == nil {
 			b.recordDirectReference(key, message, "assistant_file")
@@ -171,6 +174,7 @@ func (b *Bridge) sendPersonalMedia(ctx context.Context, key target, workspace st
 		return err
 	}
 	messages, err := b.tg.SendAlbum(ctx, key.chat, key.thread, files, r.Value)
+	b.receipt(key, store.DeliveryReceipt{Action: r.Action, Status: deliveryState(err)})
 	b.qualityDirect(key, err)
 	if err != nil {
 		return err
@@ -182,5 +186,6 @@ func (b *Bridge) sendPersonalMedia(ctx context.Context, key target, workspace st
 		}
 		b.recordDirectReference(key, message, kind)
 	}
+	b.rememberAlbum(key, messages)
 	return nil
 }

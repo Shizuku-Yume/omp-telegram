@@ -28,6 +28,8 @@ END;
 CREATE TABLE IF NOT EXISTS personal_edits (
  bot INTEGER NOT NULL, chat INTEGER NOT NULL, thread INTEGER NOT NULL,
  message_id INTEGER NOT NULL, outbox_id INTEGER, PRIMARY KEY(bot,chat,thread,message_id));
+CREATE TABLE IF NOT EXISTS letter_bodies(token TEXT PRIMARY KEY,body TEXT NOT NULL);
+DELETE FROM letter_bodies WHERE token IN (SELECT token FROM personal_references JOIN personal_edits USING(bot,chat,thread,message_id));
 -- An interrupted request may have reached Telegram. Retire its original
 -- body before startup releases the shared actions_pending=2 claims.
 UPDATE outbox SET header_editable=0,header_pending=0 WHERE id IN (SELECT outbox_id FROM personal_edits);
@@ -100,9 +102,9 @@ ON CONFLICT DO NOTHING RETURNING message_id,coalesce(outbox_id,0)`, bot, chat, t
 	return messageID, nil
 }
 
-// FinishPersonalEdit treats uncertain deliveries as edited. A definitive
-// rejection leaves the original search source and any late quota update intact.
-func (s *Store) FinishPersonalEdit(ctx context.Context, bot, chat, thread, messageID int64, edited bool) error {
+// A definitive rejection retains the original match. Ambiguous writes clear
+// the stale search source without indexing an unconfirmed replacement.
+func (s *Store) FinishPersonalEdit(ctx context.Context, bot, chat, thread, messageID int64, edited bool, replacement *string) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -120,18 +122,25 @@ header_editable=CASE WHEN ? THEN 0 ELSE header_editable END,
 header_pending=CASE WHEN ? THEN 0 ELSE header_pending END WHERE id=?`, edited, edited, outboxID); err != nil {
 			return err
 		}
-		if edited {
-			if _, err := tx.ExecContext(ctx, `UPDATE personal_references SET outbox_id=NULL
-WHERE bot=? AND chat=? AND thread=? AND message_id=?`, bot, chat, thread, messageID); err != nil {
-				return err
-			}
+	}
+	if edited {
+		if _, err = tx.ExecContext(ctx, `UPDATE personal_references SET outbox_id=NULL WHERE bot=? AND chat=? AND thread=? AND message_id=?`, bot, chat, thread, messageID); err != nil {
+			return err
+		}
+		if replacement != nil {
+			_, err = tx.ExecContext(ctx, putLetter, *replacement, bot, chat, thread, messageID)
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM letter_bodies WHERE token=(SELECT token FROM personal_references WHERE bot=? AND chat=? AND thread=? AND message_id=?)`, bot, chat, thread, messageID)
+		}
+		if err != nil {
+			return err
 		}
 	}
 	return tx.Commit()
 }
 
 // Do not expose payloads, headers, quotes, filenames, or previews. A literal
-// match considers only original text/caption, never the surrounding JSON.
+// match considers only current confirmed text/caption, never surrounding JSON.
 // The first inbox row of a burst contains all fragments joined by newlines.
 func (s *Store) FindReferences(ctx context.Context, bot, chat, thread int64, kind, query string) ([]PersonalReference, error) {
 	const base = `SELECT r.token,r.message_id,r.kind,r.created_at,r.reaction,r.reaction_at FROM personal_references r
@@ -142,16 +151,17 @@ WHERE r.bot=? AND r.chat=? AND r.thread=? AND (?='' OR r.kind IN ('owner_'||?, '
  AND json_extract(CAST(i.raw AS TEXT),'$.message.chat.id')=r.chat
  AND json_extract(CAST(i.raw AS TEXT),'$.message.message_thread_id')=r.thread
  AND json_extract(CAST(i.raw AS TEXT),'$.message.from.id')=r.chat
- AND instr(CASE WHEN r.merged THEN substr(json_extract(CAST(i.raw AS TEXT),'$.message.text'),1,
+ AND instr(coalesce((SELECT v.body FROM owner_revisions v WHERE v.inbox_id=i.id AND v.bot=r.bot AND v.chat=r.chat AND v.thread=r.thread AND v.message_id=r.message_id),CASE WHEN r.merged THEN substr(json_extract(CAST(i.raw AS TEXT),'$.message.text'),1,
  instr(json_extract(CAST(i.raw AS TEXT),'$.message.text'),char(10))-1)
- ELSE coalesce(nullif(json_extract(CAST(i.raw AS TEXT),'$.message.text'),''),json_extract(CAST(i.raw AS TEXT),'$.message.caption')) END,?)>0)
+ ELSE coalesce(nullif(json_extract(CAST(i.raw AS TEXT),'$.message.text'),''),json_extract(CAST(i.raw AS TEXT),'$.message.caption')) END),?)>0)
+ OR EXISTS (SELECT 1 FROM letter_bodies l WHERE l.token=r.token AND instr(l.body,?)>0)
  OR EXISTS (SELECT 1 FROM outbox o WHERE o.id=r.outbox_id AND o.state='done' AND o.chat=r.chat AND o.thread=r.thread
  AND (o.assistant_body=1 OR o.kind IN ('photo','document','video')) AND instr(o.text,?)>0))`
 	const tail = ` ORDER BY r.created_at DESC,r.message_id DESC LIMIT 16`
 	if query == "" {
 		return s.references(ctx, base+tail, bot, chat, thread, kind, kind, kind)
 	}
-	return s.references(ctx, base+match+tail, bot, chat, thread, kind, kind, kind, query, query)
+	return s.references(ctx, base+match+tail, bot, chat, thread, kind, kind, kind, query, query, query)
 }
 
 func (s *Store) references(ctx context.Context, query string, args ...any) ([]PersonalReference, error) {

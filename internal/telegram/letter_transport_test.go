@@ -128,7 +128,7 @@ func TestLetterBodies(t *testing.T) {
 				io.WriteString(w, `{"ok":true,"result":{"chat":{"id":7},"message_thread_id":12,"message_id":41}}`)
 			})
 			if tc.edit {
-				if err := client.EditLetter(t.Context(), 7, 41, html, tc.photos); err != nil {
+				if _, err := client.EditLetter(t.Context(), 7, 41, html, tc.photos); err != nil {
 					t.Fatal(err)
 				}
 			} else if sent, err := client.SendLetter(t.Context(), 7, 12, html, "555", tc.photos); err != nil || sent.MessageID != 41 {
@@ -167,7 +167,7 @@ func TestLetterNoFallback(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request: message is not modified"}`)
 		})
-		if err := client.EditLetter(t.Context(), 7, 41, "<p>unchanged</p>", nil); err != nil {
+		if _, err := client.EditLetter(t.Context(), 7, 41, "<p>unchanged</p>", nil); err != nil {
 			t.Fatal(err)
 		}
 	})

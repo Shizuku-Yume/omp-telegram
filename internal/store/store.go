@@ -529,7 +529,7 @@ UPDATE inbox SET task_submission=1 WHERE state='submitted';`)
 	if e = ensurePanelSessionSchema(tx); e != nil {
 		return e
 	}
-	if _, e = tx.Exec(referenceSchema); e != nil {
+	if _, e = tx.Exec(referenceSchema + ownerRevisionSchema + deliveryFeedbackSchema); e != nil {
 		return e
 	}
 	if _, e = tx.Exec(timelineSchema); e != nil {

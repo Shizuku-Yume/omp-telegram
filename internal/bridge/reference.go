@@ -25,6 +25,9 @@ func (w *worker) admitReferences(q queued) {
 	for _, id := range q.referenceIDs {
 		w.admitReference(id, store.InboxDone, false)
 	}
+	if q.album {
+		w.rememberOwnerAlbum(q)
+	}
 }
 
 func (w *worker) admitReference(id int64, state store.InboxState, merged bool) {

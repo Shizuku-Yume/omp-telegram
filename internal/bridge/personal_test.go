@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"omp-telegram/internal/config"
+	"omp-telegram/internal/store"
 	"omp-telegram/internal/telegram"
 	"os"
 	"path/filepath"
@@ -13,6 +14,37 @@ func TestPersonalModeScopeAndUI(t *testing.T) {
 	w := testWorker(t, &worker{b: b, key: target{chat: 22}, ctx: t.Context()})
 	if !w.personal() || !w.progressHidden() || b.personalChat(-22, 8) || !b.personalChat(22, 8) || b.personalChat(23, 0) {
 		t.Fatal("casual mode leaked or was disabled")
+	}
+}
+
+func TestPersonalStartSilent(t *testing.T) {
+	for _, name := range []string{"private", "locked topic"} {
+		t.Run(name, func(t *testing.T) {
+			w, _, _ := setupWorkspaceWorker(t)
+			w.key = target{chat: 7}
+			w.b.bot.Username = "personal_bot"
+			w.b.cfg.PersonalChat = true
+			w.b.cfg.AllowedUsers, w.b.cfg.AllowedChats = []int64{7}, []int64{7}
+			if name == "locked topic" {
+				w.key.thread = 11
+				w.migration = &store.Migration{Source: w.binding}
+				t.Cleanup(func() { w.migration = nil })
+			}
+			for i, text := range []string{"/start", "/start goal", "/start@Personal_Bot payload"} {
+				id := int64(i + 1)
+				w.handle(topicPersonalInput(t, w, id, text))
+				if queueState(t, w, id) != "done" || w.client != nil || w.startIntent != nil || w.taskActive() || len(w.queue) != 0 {
+					t.Fatalf("%q did not finish locally", text)
+				}
+			}
+			if output := nativeOutputs(t, w); output != "" {
+				t.Fatalf("unexpected start replies: %q", output)
+			}
+			w.handle(topicPersonalInput(t, w, 4, "/help"))
+			if latestLanguageOutput(t, w) != commandHelp(w.b.version, w.b.language()) {
+				t.Fatal("explicit help did not show the overview")
+			}
+		})
 	}
 }
 

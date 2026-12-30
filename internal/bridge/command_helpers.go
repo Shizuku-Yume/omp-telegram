@@ -9,6 +9,7 @@ import (
 
 	"omp-telegram/internal/i18n"
 	"omp-telegram/internal/omp"
+	"omp-telegram/internal/store"
 	"omp-telegram/internal/telegram"
 )
 
@@ -96,6 +97,23 @@ func (w *worker) commandUsage(name string) string {
 		return text + "\n" + i18n.Text(language, command.Detail)
 	}
 	return text
+}
+
+// Consume Telegram's Start action before busy gates or pending replies can claim it.
+func (w *worker) consumePersonalStart(in incoming) bool {
+	if in.callback != nil || in.msg == nil || in.msg.HasAttachment() {
+		return false
+	}
+	text := strings.TrimSpace(in.msg.Text)
+	if !strings.HasPrefix(text, "/start") || !w.personal() {
+		return false
+	}
+	cmd, _, foreign := parseSlashInvocation(text, w.b.bot.Username)
+	if foreign || cmd != "/start" {
+		return false
+	}
+	w.mark(in.id, store.InboxDone)
+	return true
 }
 
 func (w *worker) showCommandHelp(cmd, arg string) {

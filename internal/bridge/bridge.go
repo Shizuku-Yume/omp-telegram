@@ -3765,6 +3765,9 @@ func (w *worker) handle(in incoming) {
 		w.mark(in.id, "ignored")
 		return
 	}
+	if w.consumePersonalStart(in) {
+		return
+	}
 	if w.workspaceMove != nil {
 		allowStop := false
 		if in.callback == nil && in.msg != nil && !in.msg.HasAttachment() {

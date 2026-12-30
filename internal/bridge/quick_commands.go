@@ -22,7 +22,7 @@ func (w *worker) dispatchShortcut(in incoming, command string) {
 	message.Quote = nil
 	in.msg = &message
 	in.callback = nil
-	if w.handleMigrationIncoming(in) {
+	if w.consumePersonalStart(in) || w.handleMigrationIncoming(in) {
 		return
 	}
 	name, _, foreign := parseSlashInvocation(message.Text, w.b.bot.Username)

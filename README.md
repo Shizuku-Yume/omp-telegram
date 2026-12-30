@@ -189,6 +189,7 @@ allowed_chats = [123456789]
 ```
 
 - Chat normally. The agent can react to your message, send stickers or speak when configured. It can separate short messages with blank lines. The bridge can combine up to six consecutive short inputs when idle.
+- `/start` stays silent, even with a payload. It does not start a session or send anything to the agent. Use `/help` for the command list.
 - The default chat keeps its existing session. Use `/new` or `/resume` if needed. In a new nonzero private topic, the first ordinary text or attachment starts a session in `storage.workspace_root` without renaming the topic. Use `/new <path>` first for a different workspace. Closed sessions stay closed.
 - Each topic has its own queue and session. Set `max_workers` separately under `[worker]` for the number of simultaneous OMP processes. Different topics can share files in the same workspace.
 - While a task runs, ordinary text steers it. Queue a separate task in the panel or with `/followup <message>`. Stopping the current Telegram draft keeps the queue. Stop in the panel or `/stop` also clears the queue.

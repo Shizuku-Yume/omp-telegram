@@ -62,15 +62,35 @@
     if (entry.omitted) list.append(el('li', '', el('small', '', `还有 ${entry.omitted} 条较早的步骤未保留`)));
     return list;
   }
+  const entryKey = entry => entry?.artifactTask || entry?.started;
   function historyCard(entry) {
     const compact = entry.events?.length === 1 && entry.events[0].kind === 'compact';
-    const title = `${date.format(entry.started)} · ${compact ? '上下文压缩' : '任务'} · ${states[entry.status] || '未确认'}`;
-    if (!entry.events?.length) return card(el('div', 'row', copy(title, stats(entry))));
-    const details = el('details', 'timeline', el('summary', '', title, el('small', '', stats(entry))));
-    details.ontoggle = () => {
-      if (details.open && !details.querySelector('ol')) details.append(events(entry));
-    };
-    return card(details);
+    const status = el('span', '');
+    const title = el('span', '', `${date.format(entry.started)} · ${compact ? '上下文压缩' : '任务'} · `, status);
+    const item = card();
+    if (entry.events?.length) {
+      const details = el('details', 'timeline', el('summary', '', title, el('small', '', stats(entry))));
+      details.ontoggle = () => {
+        if (details.open && !details.querySelector('ol')) details.append(events(entry));
+      };
+      item.append(details);
+    } else item.append(el('div', 'row', copy(title, stats(entry))));
+    let count, artifacts;
+    function update(next) {
+      status.textContent = states[next.status] || '未确认';
+      if (count === next.artifactCount) return;
+      count = next.artifactCount;
+      artifacts?.remove();
+      if (count > 0 && entry.artifactTask) {
+        artifacts = button('row', () => run(async () => {
+          await ensurePage('artifacts');
+          await panelPages.openTaskArtifacts(entry.artifactTask);
+        }), `查看成果 (${count})`, icon('next'));
+        item.append(artifacts);
+      }
+    }
+    update(entry);
+    return {item, update};
   }
   function renderLive(box, live) {
     if (!live) {
@@ -79,62 +99,114 @@
     }
     box.replaceChildren(el('div', 'row current', copy(live.phase, stats(live)), el('span', 'state', '进行中')), events(live));
   }
-  function renderHistory(box, data) {
-    box.replaceChildren();
-    if (data.incomplete) box.append(note('部分记录暂时无法读取，请稍后刷新。'));
-    for (const entry of data.history || []) {
-      const item = historyCard(entry);
-      if (entry.artifactCount > 0 && entry.artifactTask) {
-        item.append(button('row', () => run(async () => {
-          await ensurePage('artifacts');
-          await panelPages.openTaskArtifacts(entry.artifactTask);
-        }), `查看成果 (${entry.artifactCount})`, icon('next')));
-      }
-      box.append(item);
-    }
-    if (!data.history?.length && !data.incomplete) box.append(card(text('还没有任务记录。')));
-    if (data.next) {
-      const more = button('', () => run(async () => {
-        const older = await api('timeline', data.next);
-        if (older.incomplete) throw new PanelError('未能读取更早的记录，请刷新。');
-        const group = el('div', '');
-        renderHistory(group, older);
-        more.parentElement.replaceWith(group);
-      }), '查看更早记录');
-      box.append(el('div', 'actions pager', more));
-    }
-  }
   window.panelPages.timeline = async function() {
     const data = await api('timeline');
     const live = card(), history = el('div', '');
     live.classList.add('timeline');
     content.append(heading('当前任务'), live, heading('本会话记录'), history);
-    renderLive(live, data.live);
-    renderHistory(history, data);
-    if (!data.live) return;
-    // Refresh the current task only; keep expanded history and scroll position.
-    async function update() {
-      if (!live.isConnected || page !== 'timeline') return;
-      if (!document.hidden && !pending) {
-        try {
-          const next = await api('timeline', 'live');
-          if (!live.isConnected || page !== 'timeline') return;
-          renderLive(live, next.live);
-          if (!next.live || next.live.started !== data.live.started) {
-            const latest = await api('timeline');
-            if (!live.isConnected || page !== 'timeline') return;
-            renderHistory(history, latest);
-            renderLive(live, latest.live);
-            data.live = latest.live;
-            if (!latest.live) return;
-          }
-        } catch {
-          if (live.isConnected) live.append(note('自动更新已暂停，请刷新。'));
-          return;
+    const visible = () => live.isConnected && page === 'timeline';
+    const rows = new Map();
+    let pages = [data], current = data.live, polling = false;
+    const more = button('', () => run(async () => {
+      const older = await api('timeline', pages.at(-1).next);
+      if (older.incomplete) throw new PanelError('未能读取更早的记录，请刷新。');
+      pages.push(older);
+      show(older, pager);
+      schedule();
+    }), '查看更早记录');
+    const pager = el('div', 'actions pager', more);
+    const empty = card(text('还没有任务记录。'));
+    if (data.incomplete) history.append(note('部分记录暂时无法读取，请稍后刷新。'));
+    history.append(empty, pager);
+
+    function show(result, before) {
+      const entries = result.history || [];
+      for (const entry of entries) {
+        const key = entryKey(entry);
+        let row = rows.get(key);
+        if (row) row.update(entry);
+        else {
+          row = historyCard(entry);
+          rows.set(key, row);
+          history.insertBefore(row.item, before);
         }
+        before = row.item.nextElementSibling;
       }
+      empty.hidden = rows.size > 0 || result.incomplete;
+      pager.hidden = !pages.at(-1).next;
+      return before;
+    }
+    const delivering = part => part.history?.some(entry => entry.status === 'delivering');
+    function schedule() {
+      if (polling || (!current && !pages.some(delivering))) return;
+      polling = true;
       setTimeout(update, 4000);
     }
-    setTimeout(update, 4000);
+    async function update() {
+      if (!visible()) return;
+      if (!document.hidden && !pending) {
+        try {
+          const head = delivering(pages[0]);
+          let latest = await api('timeline', head ? '' : 'live');
+          if (!visible()) return;
+          const refreshHead = head || entryKey(latest.live) !== entryKey(current);
+          if (!head && refreshHead) latest = await api('timeline');
+          if (!visible()) return;
+          // A new completion can push receipts beyond the old first page.
+          // Only then follow the new cursors to the last loaded row.
+          const shifted = refreshHead && latest.next !== pages[0].next;
+          const updates = [];
+          if (refreshHead) updates.push([0, latest]);
+          if (shifted) {
+            const last = pages.at(-1).history?.at(-1);
+            let part = latest;
+            while (last && part.next && !part.history?.some(entry => entryKey(entry) === entryKey(last))) {
+              part = await api('timeline', part.next);
+              if (!visible()) return;
+              updates.push([updates.length, part]);
+            }
+          } else {
+            for (let i = 1; i < pages.length; i++) {
+              if (!delivering(pages[i])) continue;
+              updates.push([i, await api('timeline', pages[i-1].next)]);
+              if (!visible()) return;
+            }
+          }
+          let anchor, top;
+          if (window.scrollY) {
+            for (const item of history.children) {
+              const rect = item.getBoundingClientRect();
+              if (rect.top >= window.innerHeight) break;
+              if (rect.bottom <= 0) continue;
+              anchor = item;
+              top = rect.top;
+              break;
+            }
+          }
+          if (current || latest.live) renderLive(live, latest.live);
+          current = latest.live;
+          if (shifted) pages = [];
+          let before = empty.nextElementSibling;
+          for (const [index, part] of updates) {
+            pages[index] = part;
+            before = show(part, before);
+          }
+          if (anchor) {
+            const delta = anchor.getBoundingClientRect().top - top;
+            if (delta) window.scrollBy(0, delta);
+          }
+        } catch (error) {
+          if (error.name !== 'AbortError' && visible()) {
+            live.append(note('自动更新已暂停，请刷新。'));
+            return;
+          }
+        }
+      }
+      polling = false;
+      schedule();
+    }
+    renderLive(live, current);
+    show(data, pager);
+    schedule();
   };
 })();

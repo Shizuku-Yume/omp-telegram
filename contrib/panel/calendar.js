@@ -32,8 +32,7 @@
   const browse = payload => run(() => show(payload));
   const mutate = (action, payload) => run(async () => {
     const result = await api('calendar_' + action, JSON.stringify(payload), true);
-    await load('reminders');
-    return result.message;
+    return reloadAfterSave(result.message);
   }, true);
 
   function monthGrid(data) {
@@ -110,9 +109,8 @@
       mutate(later ? 'later' : 'save', payload);
     };
     form.append(button('primary', submit, later ? '确认推迟' : '保存提醒'),
-      button('row', () => render(data), '放弃修改'));
-    content.replaceChildren(form);
-    window.scrollTo(0, 0);
+      button('row', goBack, '放弃修改'));
+    showSubview([form], [body, when, repeat]);
     (later ? when : body).focus();
   }
 

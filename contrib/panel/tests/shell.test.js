@@ -41,8 +41,9 @@ class Element {
       if (match) return match;
     }
   }
+  focus() {this.ownerDocument.activeElement=this}
   showModal() {this.open=true}
-  close() {this.open=false}
+  close() {this.open=false;this.onclose?.()}
 }
 function launch({topic, search=''}={}) {
   const storage=new Map(topic==null?[]:[['panel.topic',String(topic)]]);
@@ -52,7 +53,7 @@ function launch({topic, search=''}={}) {
     return nodes.get(selector);
   };
   const document={body:$('body'), head:$('head'), querySelector:$,
-    createElement:tag=>new Element(tag),createElementNS:(_,tag)=>new Element(tag),
+    createElement:tag=>Object.assign(new Element(tag),{ownerDocument:document}),createElementNS:(_,tag)=>new Element(tag),
     addEventListener:(key,fn)=>{events[key]=fn}};
   const location={search,pathname:'/panel/',hash:''};
   const context=vm.createContext({
@@ -63,7 +64,7 @@ function launch({topic, search=''}={}) {
     Telegram:{WebApp:{initData:'test-launch',ready(){},isVersionAtLeast:()=>true,
       HapticFeedback:{notificationOccurred:value=>haptics.push(value)},
       BackButton:{show(){},hide(){},onClick:fn=>{events.back=fn}}}},
-    scrollTo(){},addEventListener:document.addEventListener,
+    scrollY:0,scrollTo(_,y){context.scrollY=y},addEventListener:document.addEventListener,
     setTimeout(fn,ms){timers.set(fn,ms);return fn},clearTimeout(fn){timers.delete(fn)},
     fetch:(_,options)=>new Promise((resolve,reject)=>requests.push({
       ...JSON.parse(options.body),signal:options.signal,fail:()=>reject(new TypeError('offline')),
@@ -228,6 +229,89 @@ test('calendar opens without a second summary; failure retains the month and sel
   assert.equal(view.childNodes[0],month);
   assert.match(view.textContent,/2026-02-06 · 北京时间/);
   assert.match(view.textContent,/暂无提醒/);
+});
+
+const day = {month:'2026-02',now:'2026-02-06T12:00',defaultTime:'2026-02-06T13:00',date:'2026-02-07',days:{},counts:{},
+  items:[{id:'one',text:'带伞',when:'2026-02-07T17:00',repeat:'weekly',status:'planned'}]};
+
+test('reminder Back, cancel and refresh guard live edits and keep them through a failed refresh',async()=>{
+  const {requests,answer,view,click,events,$,storage}=launch();
+  await answer(snapshot());click('日程');await settle();await answer(day);
+  click('添加提醒');events.back();
+  assert.match(view.textContent,/带伞/);
+  click('添加提醒');
+  const body=view.find(n=>n.tagName==='TEXTAREA'), when=view.find(n=>n.type==='datetime-local'), repeat=view.find(n=>n.tagName==='SELECT');
+  body.value='私人草稿';events.back();
+  assert.ok($('dialog').open);events.back();
+  assert.equal($('dialog').open,false);
+  assert.equal(view.find(n=>n.tagName==='TEXTAREA').value,'私人草稿');
+  when.value='2026-02-09T14:40';repeat.value='monthly';repeat.onchange();
+  for (const leave of [$('#back').onclick,()=>click('放弃修改'),$('#refresh').onclick]) {
+    leave();assert.ok($('dialog').open);$('#cancel').onclick();
+  }
+  assert.equal(requests.length,2);
+  assert.equal(storage.size,0);
+  $('#refresh').onclick();$('#confirm').onclick();await settle();
+  requests.at(-1).fail();await settle();
+  assert.equal(view.find(n=>n.tagName==='TEXTAREA').value,'私人草稿');
+  assert.equal(view.find(n=>n.type==='datetime-local').value,'2026-02-09T14:40');
+  assert.equal(view.find(n=>n.tagName==='SELECT').value,'monthly');
+  events.back();assert.ok($('dialog').open);$('#confirm').onclick();
+  assert.match(view.textContent,/2026-02-07 · 北京时间/);
+  click('修改');
+  const weekly=view.find(n=>n.tagName==='SELECT');
+  weekly.value='daily';$('#back').onclick();assert.ok($('dialog').open);$('#cancel').onclick();
+  weekly.value='weekly';events.back();assert.match(view.textContent,/带伞/);
+  click('推迟');view.find(n=>n.type==='datetime-local').value='2026-02-08T18:30';
+  events.back();assert.ok($('dialog').open);$('#cancel').onclick();
+  assert.equal(view.find(n=>n.type==='datetime-local').value,'2026-02-08T18:30');
+});
+
+test('offline reminder edits stay guarded; an acknowledged save cannot be repeated after reload failure',async()=>{
+  const {requests,answer,view,click,context,events,$}=launch();
+  await answer(snapshot());click('日程');await settle();await answer(day);
+  click('修改');view.find(n=>n.tagName==='TEXTAREA').value='带雨衣';
+  context.navigator.onLine=false;click('保存提醒');await settle();
+  assert.match($('#notice').textContent,/未提交/);
+  events.back();assert.ok($('dialog').open);$('#cancel').onclick();
+  context.navigator.onLine=true;click('保存提醒');click('保存提醒');events.back();
+  assert.equal(requests.filter(r=>r.requestId).length,1);
+  assert.deepEqual(JSON.parse(requests.at(-1).value),{id:'one',text:'带雨衣',when:'2026-02-07T17:00',repeat:'weekly'});
+  await answer({message:'已保存'});
+  assert.equal(requests.at(-1).action,'calendar_list');
+  requests.at(-1).fail();await settle();
+  assert.match(view.textContent,/已保存/);
+  assert.doesNotMatch(view.textContent,/保存提醒/);
+  assert.match($('#notice').textContent,/刷新/);
+  $('#refresh').onclick();await settle();await answer(day);
+  events.back();assert.equal($('h1').textContent,'快捷面板');
+  assert.equal(requests.filter(r=>r.requestId).length,1);
+});
+
+test('memory correction backs up one level and detail restores the exact search page offline',async()=>{
+  const {requests,answer,view,click,context,events,$}=launch();
+  await answer(snapshot());click('记忆');await settle();await answer({items:[]});
+  view.find(n=>n.type==='search').value='水果';click('搜索');
+  await answer({items:[{key:'a',preview:'苹果'}],more:true});click('下一页');
+  assert.deepEqual(JSON.parse(requests.at(-1).value),{query:'水果',offset:1});
+  await answer({items:[{key:'b',preview:'梨子'}],previous:0});
+  context.scrollTo(0,120);click('梨子');
+  context.scrollTo(0,169); // The loading banner shifted the scroll anchor.
+  await answer({text:'喜欢梨子',editable:true});
+  context.navigator.onLine=false;events.offline();
+  click('更正记忆');const field=view.find(n=>n.tagName==='TEXTAREA');
+  field.value='喜欢香蕉';field.oninput();events.back();
+  assert.ok($('dialog').open);$('#cancel').onclick();
+  assert.equal(view.find(n=>n.tagName==='TEXTAREA').value,'喜欢香蕉');
+  click('取消');$('#confirm').onclick();
+  assert.match(view.textContent,/记忆详情.*喜欢梨子.*更正记忆/);
+  assert.doesNotMatch(view.textContent,/核对更正/);
+  $('#back').onclick();
+  assert.equal(view.find(n=>n.type==='search').value,'水果');
+  assert.match(view.textContent,/搜索结果.*梨子.*上一页/);
+  assert.equal(context.scrollY,120);
+  assert.equal(requests.length,5);
+  events.back();assert.equal($('h1').textContent,'快捷面板');
 });
 
 test('a refreshed activity tile keeps the whole warning, including the issue',async()=>{

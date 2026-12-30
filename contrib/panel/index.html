@@ -168,7 +168,7 @@ function ensurePage(name) {
 }
 const $ = selector => document.querySelector(selector);
 const screen = $('#content'), notice = $('#notice'), back = $('#back'), refresh = $('#refresh');
-let content = screen, stagedHome;
+let content = screen, stagedHome, subview;
 const dialog = $('dialog');
 const titles = {home:'快捷面板', sessions:'会话管理', queue:'任务队列', models:'切换模型', thinking:'思考等级', status:'会话状态', display:'显示偏好', reminders:'我的日程', activity:'睦睦的近况', memory:'记忆', artifacts:'成果', timeline:'任务轨迹', context:'上下文', ask:'等待回答', widget:'提醒卡片'};
 const paths = {
@@ -270,6 +270,7 @@ function denied(message) {
   $('#confirm').onclick=null;
   $('#question').textContent=$('dialog p').textContent=$('#scope').textContent=$('#network').textContent='';
   home=stagedHome=calendar=null;
+  subview=null;
   draft='';
   content=screen;
   screen.replaceChildren();
@@ -351,8 +352,11 @@ async function run(work, change = false) {
   }
 }
 function confirmAction(title, detail, label, action, destructive = false) {
+  showConfirmation(title, scope() + '\n' + detail, label, action, destructive);
+}
+function showConfirmation(title, detail, label, action, destructive) {
   $('#question').textContent = title;
-  $('dialog p').textContent = scope() + '\n' + detail;
+  $('dialog p').textContent = detail;
   $('#confirm').textContent = label;
   $('#confirm').className = destructive ? 'remove' : '';
   $('#confirm').onclick = () => { dialog.close(); action(); };
@@ -391,6 +395,7 @@ function acceptHome(data) {
 }
 function showHome() {
   page='home';
+  subview=null;
   content=screen;
   visibleAt=homeAt;
   network(); header(); renderHome();
@@ -440,6 +445,7 @@ async function load(target, thread = home?.thread ?? 0, force=false) {
   if (target!=='ask') clearLink();
   if (target==='reminders' || target==='activity') calendarAt=0;
   page=target;
+  subview=null;
   screen.replaceChildren(...stage.childNodes);
   visibleAt=target==='display'?homeAt:Date.now();
   network(); header(); window.scrollTo(0,0);
@@ -642,11 +648,43 @@ function renderReminders(data) {
   }
   for (const row of rows) if (!items.includes(row)) content.append(reminderButtons(row));
 }
+// Keep the exact parent view (including search results) only while it is reachable.
+function showSubview(nodes, fields=[], top=window.scrollY) {
+  const parent=subview, previous=[...screen.childNodes], updated=visibleAt;
+  const initial=fields.map(field=>field.value);
+  subview={
+    dirty:()=>fields.some((field,i)=>field.value!==initial[i]),
+    back:()=>{
+      subview=parent;
+      screen.replaceChildren(...previous);
+      visibleAt=updated; network(); inform('');
+      window.scrollTo(0,top);
+    }
+  };
+  screen.replaceChildren(...nodes);
+  window.scrollTo(0,0);
+}
+function leaveView(action) {
+  if (subview?.dirty()) showConfirmation('放弃未保存的修改？','离开后无法恢复。','放弃修改',action,true);
+  else return action();
+}
+async function reloadAfterSave(message) {
+  // A failed follow-up read must not offer to submit an acknowledged edit again.
+  subview=null;
+  screen.replaceChildren(note(message));
+  try {await load(page)}
+  catch (error) {
+    if (refresh.hidden) throw error;
+    throw new PanelError('列表加载失败，请刷新查看。');
+  }
+  return message;
+}
 function goBack() {
   if (dialog.open) return dialog.close();
   if (writing || refresh.hidden || !home || page==='home' && !pending) return;
   invalidate(); unlock();
-  if (stagedHome) {home=stagedHome; stagedHome=null}
+  if (stagedHome) {home=stagedHome; stagedHome=null; content=screen}
+  if (subview) return leaveView(subview.back);
   draft = reminderPage = '';
   clearLink(); inform(''); showHome();
   refreshHome();
@@ -654,7 +692,12 @@ function goBack() {
 back.append(icon('back'));
 refresh.append(icon('refresh'));
 back.onclick = goBack;
-refresh.onclick = () => home ? run(()=>load(page,home.thread,true)) : start();
+refresh.onclick = () => home ? leaveView(()=>run(()=>load(page,home.thread,true))) : start();
+dialog.onclose = () => {
+  if (dialog.open) return;
+  $('#confirm').onclick=null;
+  $('dialog p').textContent='';
+};
 $('#cancel').onclick = () => dialog.close();
 function connectApp() {
   const sdk=window.Telegram?.WebApp;
